@@ -8,6 +8,7 @@ The process is DPI-aware, so it's crisp on scaled displays too.
 import ctypes
 import queue
 import textwrap
+import time
 import tkinter as tk
 from ctypes import wintypes as wt
 from pathlib import Path
@@ -179,7 +180,7 @@ def app_icon(size):
 # ---- the bar ----------------------------------------------------------------------
 class Bar:
     def __init__(self, on_submit, on_mic, on_cancel, on_quit, on_correct=None,
-                 placeholder="Ask Claude..."):
+                 placeholder="Ask Claude...", settings=None):
         self.on_submit, self.on_mic = on_submit, on_mic
         self.placeholder = placeholder
         self.status = placeholder
@@ -248,7 +249,17 @@ class Bar:
         c.tag_bind(self.icon_id, "<ButtonPress-1>", self._drag_start)
         c.tag_bind(self.icon_id, "<B1-Motion>", self._drag)
 
+        # settings panel: opens when you hover over the bar (see panel.py)
+        self.panel = None
+        self._hover_since, self._last_inside = None, 0.0
+        if settings:
+            from panel import Panel
+            self.panel = Panel(self, settings)
+            self.mic_left = self.W - pad - mic_px - int(6 * s)
+
         menu = tk.Menu(root, tearoff=0)
+        if settings:
+            menu.add_command(label="Settings", command=self.open_settings)
         if on_correct:
             menu.add_command(label="Correct what it heard...", command=on_correct)
         menu.add_command(label="Stop current task", command=on_cancel)
@@ -259,6 +270,8 @@ class Bar:
 
         root.after(50, self._pump)
         root.after(450, self._animate)
+        if self.panel:
+            root.after(300, self._hover_watch)
 
     # ---- thread-safe entry point ----------------------------------------
     def call(self, fn, *args):
@@ -291,6 +304,8 @@ class Bar:
 
     def set_state(self, state, text=None):
         self.state = state if state in ("listening", "working") else "idle"
+        if self.state != "idle" and self.panel:
+            self.panel.hide()
         self._draw_mic()
         self.status = text or self.placeholder
         self._show_status()
@@ -331,6 +346,8 @@ class Bar:
         for i, l in enumerate(lines):
             d.text((m + int(14 * s), m + int(9 * s) + i * lh), l, font=font, fill=FG)
 
+        if self.panel:
+            self.panel.hide()
         if self.toast is None:
             self.toast = tk.Toplevel(self.back)
             self.toast.overrideredirect(True)
@@ -425,6 +442,8 @@ class Bar:
         self.on_mic()
 
     def _drag_start(self, e):
+        if self.panel:
+            self.panel.hide()
         self._dx, self._dy = e.x_root - self.x, e.y_root - self.y
 
     def _drag(self, e):
@@ -442,6 +461,8 @@ class Bar:
 
     def hide(self):
         self._hide_toast()
+        if self.panel:
+            self.panel.hide()
         self.root.withdraw()
         self.back.withdraw()
 
@@ -450,6 +471,40 @@ class Bar:
         self.root.deiconify()
         show_image(self.back_hwnd, self.pill, self.x - self.M, self.y - self.M)
         self.root.lift()
+
+    # ---- settings panel ------------------------------------------------------------
+    def open_settings(self):
+        """From a menu: open the panel and keep it until you've been in it."""
+        if self.panel:
+            self._hide_toast()
+            self.panel.show(pinned=True)
+            self._last_inside = time.time()
+
+    def _hover_watch(self):
+        """Hovering over the bar (not the mic) for a moment opens the settings; moving
+        away from both closes them."""
+        try:
+            px, py = self.root.winfo_pointerxy()
+            now = time.time()
+            in_bar = self.visible and self.x <= px < self.x + self.W and self.y <= py < self.y + self.H
+            p = self.panel
+            in_gap = p.open and self.x <= px < self.x + self.W and self.y + self.H <= py < p.rect[1]
+            if in_bar or in_gap or p.contains(px, py):
+                self._last_inside = now
+            if not p.open:
+                if in_bar and px < self.x + self.mic_left and self.state == "idle":
+                    self._hover_since = self._hover_since or now
+                    if now - self._hover_since > 0.45:
+                        self._hide_toast()
+                        p.show()
+                else:
+                    self._hover_since = None
+            elif (not p.pinned and now - self._last_inside > 0.45) or self.state != "idle":
+                p.hide()
+                self._hover_since = None
+        except Exception as e:
+            print(f"(settings hover: {e})")
+        self.root.after(100, self._hover_watch)
 
     def run(self):
         self.back.mainloop()

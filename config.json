@@ -13,6 +13,7 @@
   "claude_effort": "low",
   "smart_model": "sonnet",
   "smart_effort": "medium",
+  "claude_mode": "auto",
   "instant_commands": true,
   "learn_shortcuts": true,
   "early_transcription": true,

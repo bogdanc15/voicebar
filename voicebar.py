@@ -57,15 +57,37 @@ CLAUDE = _find_claude()
 os.environ["ENABLE_TOOL_SEARCH"] = "false"
 
 
+SETTINGS_KEYS = ("languages", "claude_mode", "auto_send_after_silence", "live_transcript",
+                 "instant_commands", "learn_shortcuts")
+
+
+def save_settings():
+    """Write the panel's settings to config.json, keeping everything else in it."""
+    path = HERE / "config.json"
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    for k in SETTINGS_KEYS:
+        if k in CFG:
+            data[k] = CFG[k]
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
 def mcp_config():
     """Windows-MCP server settings, written next to the app with this PC's paths."""
     import shutil
     uvx = HERE / ".venv" / "Scripts" / "uvx.exe"
     uvx = str(uvx) if uvx.exists() else (shutil.which("uvx") or "uvx")
-    cfg = {"mcpServers": {"windows-mcp": {
-        "type": "stdio", "command": uvx, "args": ["windows-mcp", "serve", "--no-control"],
-        "env": {"ANONYMIZED_TELEMETRY": "false", "WINDOWS_MCP_DISABLE_FLASH": "1",
-                "WINDOWS_MCP_EXCLUDE_PROCESSES": "pythonw.exe"}}}}
+    py = HERE / ".venv" / "Scripts" / "python.exe"
+    cfg = {"mcpServers": {
+        "windows-mcp": {
+            "type": "stdio", "command": uvx, "args": ["windows-mcp", "serve", "--no-control"],
+            "env": {"ANONYMIZED_TELEMETRY": "false", "WINDOWS_MCP_DISABLE_FLASH": "1",
+                    "WINDOWS_MCP_EXCLUDE_PROCESSES": "pythonw.exe"}},
+        "voicebar": {  # VoiceBar's own quick tools (fast_tools.py)
+            "type": "stdio", "command": str(py if py.exists() else sys.executable),
+            "args": [str(HERE / "fast_tools.py")]},
+    }}
     path = HERE / "mcp.json"
     path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     return str(path)
@@ -77,11 +99,14 @@ SYSTEM_PROMPT = (
     "Act immediately; never ask for confirmation (the user can't answer mid-task). "
     "SPEED MATTERS MOST: use as few tool calls as possible. Each message starts with [Screen: ...] "
     "listing the window in front and the open windows, so you usually don't need a Snapshot to "
-    "know what's open. Use the App tool to open or switch to apps, Shortcut for key combos, and "
-    "Snapshot (not Screenshot) only when you need to find a control to click. Don't verify "
-    "afterwards with another Snapshot or Screenshot unless the action clearly may have failed. "
-    "In media apps use their own buttons or shortcuts (Spotify: ctrl+right = next track, "
-    "ctrl+left = previous, space = play/pause, after switching to it). "
+    "know what's open. ALWAYS use the voicebar tools to open, switch to or close apps (open_app, "
+    "switch_to, close_app) and for music/volume (media): they're instant and leave the app's "
+    "window in front. Use windows-mcp App only if open_app can't find the app. To type into the "
+    "window in front, call Type WITHOUT loc (never loc [0,0]). Prefer keyboard input over "
+    "clicking: e.g. in Calculator type '12*12=' rather than clicking buttons. Use Shortcut for "
+    "key combos, and Snapshot (not Screenshot) only when you need to find something to click "
+    "or read. Don't verify afterwards with another Snapshot or Screenshot unless the action "
+    "clearly may have failed. "
     "LANGUAGE: the user may speak English, Spanish or Romanian; the message says which. "
     "Reply in that same language. App names, buttons and search terms keep their own words. "
     "SAFETY: never type passwords or payment details and never complete a purchase or payment; "
@@ -195,7 +220,7 @@ class Claude:
         threading.Thread(target=self._idle_reset, daemon=True).start()
 
     def start(self):
-        allowed = [f"mcp__windows-mcp__{t}" for t in CFG["allowed_tools"]]
+        allowed = [f"mcp__windows-mcp__{t}" for t in CFG["allowed_tools"]] + ["mcp__voicebar"]
         blocked = [f"mcp__windows-mcp__{t}" for t in ALL_MCP_TOOLS if t not in CFG["allowed_tools"]]
         cmd = [
             CLAUDE, "-p",
@@ -370,12 +395,17 @@ class Router:
                 "; ".join(f"{q!r} -> {a!r}" for q, a in recent) + ")\n")
 
     def run(self, text, note=""):
-        hard = self.smart and is_hard(text)
-        who = self.smart if hard else self.fast
+        mode = CFG.get("claude_mode", "auto")     # fast / auto / smart (settings panel)
+        if not self.smart or mode == "fast":
+            who = self.fast
+        elif mode == "smart":
+            who = self.smart
+        else:
+            who = self.smart if is_hard(text) else self.fast
         reply = self._ask(who, note + text)
         acted = [n for n, _ in who.last_steps
                  if n.split("__")[-1] not in ("Snapshot", "Screenshot", "Scrape", "DisplayInventory")]
-        if who is self.fast and self.smart and FAIL.search(reply) and not acted:
+        if who is self.fast and self.smart and mode == "auto" and FAIL.search(reply) and not acted:
             # Hand off only when the quick attempt got nowhere; if it already did things,
             # redoing everything with the slower model doubles the wait (seen: 50 s).
             print("(fast model got stuck; asking the smart model)")
@@ -422,8 +452,8 @@ def main():
     done_directly = []              # instant/learned commands Claude hasn't heard about yet
     last_fast = {"text": None}      # the last request done without Claude (for "that's wrong")
     spec = {}                       # early transcript made while you were still talking
-    quick = Intents() if CFG.get("instant_commands", True) else None
-    memory = Learned(quick or Intents()) if CFG.get("learn_shortcuts", True) else None
+    quick = Intents()
+    memory = Learned(quick)
     talk, cancel = CFG["talk_hotkey"], CFG["cancel_hotkey"]
 
     def on_cancel():
@@ -550,9 +580,13 @@ def main():
             while keyboard.is_pressed(talk):
                 time.sleep(0.02)
             if time.time() - t0 < 0.35 and CFG.get("tap_to_talk", True):
-                listen["auto"] = True      # a quick tap: keep listening hands-free
-                bar.call(bar.set_state, "listening", "Listening... (stop talking to send)")
-                threading.Thread(target=auto_stop, daemon=True).start()
+                # a quick tap: keep listening hands-free (until a pause, or another tap)
+                if CFG.get("auto_send_after_silence", 0.8) is not None:
+                    listen["auto"] = True
+                    bar.call(bar.set_state, "listening", "Listening... (stop talking to send)")
+                    threading.Thread(target=auto_stop, daemon=True).start()
+                else:
+                    bar.call(bar.set_state, "listening", "Listening... (tap again to send)")
             else:
                 end_listen()
 
@@ -569,19 +603,20 @@ def main():
             except Exception:
                 return lang_note + "\n"
 
-        if memory and last_fast["text"] and is_wrong(text):
+        if last_fast["text"] and is_wrong(text):
             wrong_req = last_fast["text"]
             memory.forget(wrong_req)
             last_fast["text"] = None
             print(f"(forgot the shortcut for {wrong_req!r}; asking Claude)")
             return router.run(wrong_req, note=context() + "(The quick shortcut I ran for this did "
                                               "the wrong thing; please do it properly.)\n"), "claude"
-        blocked = memory and memory.blocked(text)
-        if memory and not blocked:
+        fast_ok = CFG.get("instant_commands", True)
+        blocked = memory.blocked(text)
+        if fast_ok and CFG.get("learn_shortcuts", True) and not blocked:
             entry = memory.lookup(text)
             if entry:
                 return memory.replay(entry), "learned"
-        if quick and not blocked:
+        if fast_ok and not blocked:
             reply = quick.handle(text, lang)
             if reply:
                 return reply, "instant"
@@ -591,7 +626,7 @@ def main():
                     + "; ".join(done_directly[-5:]) + ".)\n")
             done_directly.clear()
         reply = router.run(text, note=note)
-        if memory and memory.learn(text, router.last_steps, reply):
+        if CFG.get("learn_shortcuts", True) and memory.learn(text, router.last_steps, reply):
             print("(learned a shortcut for this request)")
         return reply, "claude"
 
@@ -666,8 +701,67 @@ def main():
         bar.call(bar.set_state, "idle")
         winsound.Beep(523, 90); winsound.Beep(784, 120)  # "ready" chime
 
+    # ---- settings panel (hover over the bar) --------------------------------------
+    ALL_LANGS = ["en", "es", "ro"]
+
+    def set_cfg(key, value):
+        CFG[key] = value
+        save_settings()
+
+    def set_language(value):
+        langs = ALL_LANGS if value == "auto" else [value]
+        set_cfg("languages", langs)
+        r = model.get("r")
+        if r:
+            r.languages = list(langs)
+            if r.lang not in langs:
+                r.lang = langs[0]
+
+    def set_instant(on):
+        CFG["learn_shortcuts"] = on
+        set_cfg("instant_commands", on)
+
+    def set_login(on):
+        from tray import STARTUP_LINK, make_shortcut
+        if on:
+            make_shortcut(STARTUP_LINK)
+        elif STARTUP_LINK.exists():
+            STARTUP_LINK.unlink()
+
+    def settings_rows():
+        import updater
+        from tray import STARTUP_LINK
+        langs = CFG.get("languages") or ALL_LANGS
+        lang_value = "auto" if len(langs) > 1 else langs[0]
+        pause = CFG.get("auto_send_after_silence", 0.8)
+        try:
+            version = updater.app_info()["version"]
+        except Exception:
+            version = "?"
+        return [
+            {"type": "choice", "title": "Language", "hint": "Auto finds which one you speak",
+             "options": [("Auto", "auto"), ("English", "en"), ("Español", "es"), ("Română", "ro")],
+             "value": lang_value, "set": set_language},
+            {"type": "choice", "title": "Claude", "hint": "Fast = Haiku, Smart = Sonnet",
+             "options": [("Fast", "fast"), ("Auto", "auto"), ("Smart", "smart")],
+             "value": CFG.get("claude_mode", "auto"), "set": lambda v: set_cfg("claude_mode", v)},
+            {"type": "choice", "title": "Send after a pause", "hint": "hands-free mode",
+             "options": [("Off", None), ("0.6 s", 0.6), ("0.8 s", 0.8), ("1.2 s", 1.2)],
+             "value": pause, "set": lambda v: set_cfg("auto_send_after_silence", v)},
+            {"type": "toggle", "title": "Live transcript", "sub": "Show what it hears while you talk",
+             "value": CFG.get("live_transcript", True), "set": lambda v: set_cfg("live_transcript", v)},
+            {"type": "toggle", "title": "Instant commands", "sub": "Do simple things without Claude",
+             "value": CFG.get("instant_commands", True), "set": set_instant},
+            {"type": "toggle", "title": "Open at login", "sub": "Start VoiceBar when you sign in",
+             "value": STARTUP_LINK.exists(), "set": set_login},
+            {"type": "info", "title": "Talk shortcut",
+             "value": CFG.get("talk_hotkey", "ctrl+space").replace("+", " + ").title()},
+            {"type": "footer", "text": f"VoiceBar {version}", "link": "Check for updates",
+             "action": lambda: check_updates_now()},
+        ]
+
     bar = Bar(on_submit=submit, on_mic=mic_clicked, on_cancel=on_cancel,
-              on_quit=on_quit, on_correct=correct_last)
+              on_quit=on_quit, on_correct=correct_last, settings=settings_rows)
     bar.set_state("working", "Starting up...")
     def update_loop(manual=False):
         """Checks GitHub for a newer release; installs it when VoiceBar is idle."""
@@ -708,7 +802,7 @@ def main():
         threading.Thread(target=update_loop, args=(True,), daemon=True).start()
 
     tray = Tray(bar, on_correct=correct_last, on_cancel=on_cancel, on_quit=on_quit,
-                on_update=check_updates_now)
+                on_update=check_updates_now, on_settings=bar.open_settings)
     tray.start()
     keyboard.add_hotkey(cancel, on_cancel)
     keyboard.add_hotkey(CFG.get("quit_hotkey", "ctrl+alt+q"), on_quit)

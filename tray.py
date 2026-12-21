@@ -23,7 +23,7 @@ def make_shortcut(path):
 
 
 class Tray:
-    def __init__(self, bar, on_correct, on_cancel, on_quit, on_update=None):
+    def __init__(self, bar, on_correct, on_cancel, on_quit, on_update=None, on_settings=None):
         self.bar = bar
         ui = bar.call  # run on the bar's thread
 
@@ -39,6 +39,7 @@ class Tray:
             "VoiceBar: Ctrl+Space to talk",
             menu=pystray.Menu(
                 pystray.MenuItem("Show / hide the bar", lambda: ui(bar.toggle), default=True),
+                pystray.MenuItem("Settings", lambda: on_settings and ui(on_settings)),
                 pystray.MenuItem("Correct what it heard...", lambda: ui(on_correct)),
                 pystray.MenuItem("Stop current task", lambda: on_cancel()),
                 pystray.Menu.SEPARATOR,
