@@ -5,7 +5,7 @@ Calculator). These do the same jobs the way VoiceBar's instant commands do, in w
 under a second, and wait until the app's window is really in front, so the next
 click or keystroke lands in the right place.
 
-Tools: open_app, switch_to, close_app, media.
+Tools: open_app, switch_to, close_app, media, type_text.
 """
 import ctypes
 import json
@@ -34,6 +34,12 @@ TOOLS = [
     {"name": "close_app",
      "description": "Close an app's windows politely (like clicking X), matched by a word in the title.",
      "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
+    {"name": "type_text",
+     "description": "Type text into the window in front, like the keyboard would (any language, "
+                    "accents included). Set enter=true to press Enter afterwards. Use this right after "
+                    "open_app/switch_to; e.g. in Calculator type '12*12='.",
+     "inputSchema": {"type": "object", "properties": {"text": {"type": "string"},
+                                                      "enter": {"type": "boolean"}}, "required": ["text"]}},
     {"name": "media",
      "description": "Media keys, work in any player (Spotify, YouTube, ...): play_pause, next, previous, "
                     "mute, volume_up, volume_down.",
@@ -89,13 +95,22 @@ def call(name, args):
         return f"ERROR: no open window matching {target!r}."
     if name == "close_app":
         return f"Closed {target}." if intents.close_windows(target) else f"ERROR: no (or too many) windows match {target!r}."
+    if name == "type_text":
+        text = args.get("text") or ""
+        if not user32.GetForegroundWindow():
+            return "ERROR: no window in front to type into."
+        intents.keyboard.write(text, delay=0.005)
+        if args.get("enter"):
+            time.sleep(0.05)
+            intents.keyboard.send("enter")
+        return f"Typed {len(text)} characters into {_title(user32.GetForegroundWindow())!r}."
     if name == "media":
         keys = {"play_pause": "play/pause media", "next": "next track", "previous": "previous track",
                 "mute": "volume mute", "volume_up": "volume up", "volume_down": "volume down"}
         action = args.get("action")
         if action not in keys:
             return f"ERROR: unknown action {action!r}."
-        for _ in range(5 if action.startswith("volume_") and action != "volume_mute" else 1):
+        for _ in range(5 if action in ("volume_up", "volume_down") else 1):
             intents.keyboard.send(keys[action])
         return f"Done: {action}."
     return f"ERROR: unknown tool {name!r}."

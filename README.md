@@ -35,6 +35,7 @@ Run `uninstall.ps1` in the VoiceBar folder (right-click → Run with PowerShell)
 - **Type:** click the bar, type, press **Enter**.
 - **Ctrl+Alt+C** stops the current task. **Ctrl+Alt+B** shows or hides the bar. **Ctrl+Alt+Q** quits.
 - **Tray icon** (by the clock): show/hide the bar, correct what it heard, stop, Open at login, open the folder or the log, check for updates, quit.
+- **Settings:** hover over the bar for a moment and a panel opens under it: language, Claude (Fast/Auto/Smart), hands-free pause, live transcript, instant commands, open at login, version and updates. Also in the right-click and tray menus.
 - **Drag** the bar by its left icon. **Right-click** for the menu.
 
 ## How it gets fast
@@ -49,7 +50,8 @@ Run `uninstall.ps1` in the VoiceBar folder (right-click → Run with PowerShell)
 2. **Learned shortcuts** (idea from WINDOLIVE): when Claude does a request with only simple steps (open an app, key combos, typing, waiting), the steps are saved in `learned.json`. Next time they replay instantly. Say **"no, that's wrong"** right after a shortcut or instant command, and it's forgotten and handed to Claude.
 3. **Early transcription** (idea from Opensky): it transcribes while you're still holding the key, so when you let go the text is usually ready at once.
 4. **Lean Claude:** VoiceBar starts Claude Code without its coding tools, default instructions or your own Claude Code settings, so each step reads ~13k tokens instead of ~79k, and it sends a list of the open windows with each request so Claude rarely needs a screenshot first.
-5. **Fast and smart models** (idea from WINDOLIVE): everyday requests go to Haiku. Multi-step ones, with "then", several "and"s or long requests, go to Sonnet, as does anything Haiku gets stuck on. Both stay running, so neither has to start up first.
+5. **Quick tools for Claude** (`fast_tools.py`): its own `open_app`, `switch_to`, `close_app`, `media` and `type_text` tools open apps in under a second (Windows-MCP's App tool can take 10+ s) and wait for the window to be in front before typing. "Open Calculator and work out 12 times 12" went from 52 s to 4 s.
+6. **Fast and smart models** (idea from WINDOLIVE): everyday requests go to Haiku. Multi-step ones, with "then", several "and"s or long requests, go to Sonnet, as does anything Haiku gets stuck on. Both stay running, so neither has to start up first.
 
 Ideas adapted from [Opensky](https://github.com/saadkamal/opensky), [WINDOLIVE](https://github.com/mustafabushra/WINDOLIVE) and [Skywin](https://github.com/Aditya-eng/Skywin), all MIT-licensed.
 
