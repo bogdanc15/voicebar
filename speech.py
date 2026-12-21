@@ -89,7 +89,7 @@ def build_prompt(vocab, apps):
 def load_corrections():
     if CORR_FILE.exists():
         try:
-            return json.loads(CORR_FILE.read_text(encoding="utf-8"))
+            return json.loads(CORR_FILE.read_text(encoding="utf-8-sig"))
         except json.JSONDecodeError:
             pass
     return {}

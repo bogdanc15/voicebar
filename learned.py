@@ -42,7 +42,7 @@ class Learned:
         self.data = {"shortcuts": {}, "never_fast": []}
         if FILE.exists():
             try:
-                self.data.update(json.loads(FILE.read_text(encoding="utf-8")))
+                self.data.update(json.loads(FILE.read_text(encoding="utf-8-sig")))
             except json.JSONDecodeError:
                 pass
 

@@ -27,7 +27,7 @@ KEEP = {".venv", "history", "config.json", "vocabulary.txt", "corrections.json",
 
 
 def app_info():
-    return json.loads(APP_FILE.read_text(encoding="utf-8"))
+    return json.loads(APP_FILE.read_text(encoding="utf-8-sig"))
 
 
 def _version(tag):
@@ -58,8 +58,8 @@ def check():
 
 def _merge_config(new_cfg_path):
     """Add settings that are new in the update; keep every value the user already has."""
-    mine = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
-    theirs = json.loads(new_cfg_path.read_text(encoding="utf-8"))
+    mine = json.loads((HERE / "config.json").read_text(encoding="utf-8-sig"))
+    theirs = json.loads(new_cfg_path.read_text(encoding="utf-8-sig"))
     added = {k: v for k, v in theirs.items() if k not in mine}
     if added:
         mine.update(added)

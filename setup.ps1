@@ -85,7 +85,7 @@ try {
     cmd /c "`".venv\Scripts\uvx.exe`" windows-mcp --help >nul 2>nul"
     if ($LASTEXITCODE -ne 0) { throw 'Could not download Windows-MCP. Check your internet connection and run setup again.' }
     Step 'Downloading the speech model (first time: 1-3 GB, a few minutes)'
-    Run .venv\Scripts\python.exe -c "import json; from speech import Recognizer; r = Recognizer(json.load(open('config.json'))); print('Speech model ready on the', r.device.upper())"
+    Run .venv\Scripts\python.exe -c "import json; from speech import Recognizer; r = Recognizer(json.load(open('config.json', encoding='utf-8-sig'))); print('Speech model ready on the', r.device.upper())"
 
     # 5. Shortcuts and start ------------------------------------------------------------------
     Step 'Shortcuts (Desktop and start at sign-in)'

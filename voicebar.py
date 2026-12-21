@@ -19,7 +19,7 @@ import numpy as np
 import sounddevice as sd
 
 HERE = Path(__file__).resolve().parent
-CFG = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
+CFG = json.loads((HERE / "config.json").read_text(encoding="utf-8-sig"))
 
 # Running hidden (pythonw): there is no console, so send all output to a log file.
 if sys.stdout is None or sys.stderr is None:
