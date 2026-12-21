@@ -19,21 +19,29 @@ HERE = Path(__file__).resolve().parent
 FILE = HERE / "learned.json"
 PREFIX = "mcp__windows-mcp__"
 READ_ONLY = {"Snapshot", "Screenshot", "Scrape", "DisplayInventory", "ControlStatus"}
-WRONG = re.compile(r"^(?:no+|nope|nah)?[\s,.!]*(?:that'?s|that is|this is|it'?s)?\s*"
-                   r"(?:wrong|not (?:it|right|what i (?:said|meant|asked(?: for)?))|incorrect)"
-                   r"[\s,.!]*$", re.I)
-CONTEXTUAL = re.compile(r"\b(?:it|this|that|these|those|them|here|there|again)\b", re.I)
+WRONG = re.compile(
+    r"^(?:no+|nope|nah|nu)?[\s,.!]*"
+    r"(?:(?:that'?s|that is|this is|it'?s)?\s*(?:wrong|not (?:it|right|what i (?:said|meant|asked(?: for)?))|incorrect)"
+    r"|(?:eso |esto )?(?:esta mal|no es (?:eso|asi|lo que dije|lo que queria)|incorrecto)"
+    r"|(?:e |asta e |nu e )?(?:gresit|nu asta|nu (?:e |asta )?(?:ce am (?:zis|vrut|cerut)|bine)))"
+    r"[\s,.!]*$")
+CONTEXTUAL = re.compile(r"\b(?:it|this|that|these|those|them|here|there|again|"
+                        r"lo|la|esto|eso|esta|aqui|ahi|otra vez|"
+                        r"asta|aia|ala|acesta|aceasta|aici|acolo|iar|din nou)\b")
 
 
 def key_for(text):
-    from intents import FILLER_END, FILLER_START
-    t = text.strip().strip(".!?")
-    t = FILLER_END.sub("", FILLER_START.sub("", t))
-    return re.sub(r"[^a-z0-9 ]", "", t.lower()).strip()
+    """The request without greetings or politeness, in any language, for lookups."""
+    from intents import L, _strip, fold
+    t = text
+    for lang in L:
+        t = _strip(t, lang)
+    return re.sub(r"[^a-z0-9 ]", "", fold(t)).strip()
 
 
 def is_wrong(text):
-    return bool(WRONG.match(text.strip()))
+    from intents import fold
+    return bool(WRONG.match(fold(text.strip())))
 
 
 class Learned:

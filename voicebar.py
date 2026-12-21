@@ -72,20 +72,30 @@ def mcp_config():
 RATE = 16000
 
 SYSTEM_PROMPT = (
-    "You are controlling the user's Windows PC by voice. Each message is speech-to-text "
-    "and may contain transcription mistakes, so read it sensibly. Act right away with the "
-    "windows-mcp tools; do not ask for confirmation for ordinary actions like opening apps, "
-    "clicking, typing, scrolling or switching windows. Prefer the App tool to open or switch "
-    "apps and the Shortcut tool for keyboard shortcuts, and use Snapshot (not Screenshot) to "
-    "find controls unless you really need to see pixels. Do exactly what the user asks without "
-    "asking for confirmation; they cannot answer follow-up questions mid-task. Only if a "
-    "request is truly impossible to interpret, say so briefly instead of guessing at something "
-    "destructive. Never type passwords or payment details and never complete a purchase or "
-    "payment; say the user has to do that step. Be fast: use as few tool calls as possible, "
-    "don't take a Snapshot just to double-check something you already did (e.g. after the App "
-    "tool launches an app), and don't explain. Always reply in English. End with ONE short, "
-    "plain sentence saying what you did, suitable for reading aloud (no markdown)."
+    "You control the user's Windows PC by voice through the windows-mcp tools. Each message "
+    "is speech-to-text and may contain transcription mistakes, so work out what was meant. "
+    "Act immediately; never ask for confirmation (the user can't answer mid-task). "
+    "SPEED MATTERS MOST: use as few tool calls as possible. Each message starts with [Screen: ...] "
+    "listing the window in front and the open windows, so you usually don't need a Snapshot to "
+    "know what's open. Use the App tool to open or switch to apps, Shortcut for key combos, and "
+    "Snapshot (not Screenshot) only when you need to find a control to click. Don't verify "
+    "afterwards with another Snapshot or Screenshot unless the action clearly may have failed. "
+    "In media apps use their own buttons or shortcuts (Spotify: ctrl+right = next track, "
+    "ctrl+left = previous, space = play/pause, after switching to it). "
+    "LANGUAGE: the user may speak English, Spanish or Romanian; the message says which. "
+    "Reply in that same language. App names, buttons and search terms keep their own words. "
+    "SAFETY: never type passwords or payment details and never complete a purchase or payment; "
+    "say the user has to do that step. Only if a request is truly impossible to interpret, say "
+    "so briefly instead of guessing at something destructive. "
+    "End with ONE short plain sentence saying what you did (no markdown). If the user only asked "
+    "a question, just answer it; don't describe how you found the answer."
 )
+
+ALL_MCP_TOOLS = ["App", "Click", "Clipboard", "ControlStatus", "DisplayInventory", "FileSystem",
+                 "Move", "MultiEdit", "MultiSelect", "Notification", "PowerShell", "Process",
+                 "Registry", "Scrape", "Screenshot", "Scroll", "Shortcut", "Snapshot", "Type",
+                 "Wait", "WaitFor"]
+LANG_NAMES = {"en": "English", "es": "Spanish", "ro": "Romanian"}
 
 _speaker = threading.local()
 
@@ -185,7 +195,8 @@ class Claude:
         threading.Thread(target=self._idle_reset, daemon=True).start()
 
     def start(self):
-        allowed = ",".join(f"mcp__windows-mcp__{t}" for t in CFG["allowed_tools"])
+        allowed = [f"mcp__windows-mcp__{t}" for t in CFG["allowed_tools"]]
+        blocked = [f"mcp__windows-mcp__{t}" for t in ALL_MCP_TOOLS if t not in CFG["allowed_tools"]]
         cmd = [
             CLAUDE, "-p",
             "--input-format", "stream-json",
@@ -193,10 +204,20 @@ class Claude:
             "--model", self.model,
             "--mcp-config", mcp_config(),
             "--strict-mcp-config",
-            "--allowedTools", allowed,
+            "--allowedTools", ",".join(allowed),
             "--effort", self.effort,
-            "--append-system-prompt", system_prompt(),
+            # Lean mode: VoiceBar only needs Windows-MCP, so leave out Claude Code's coding
+            # tools, its default instructions and the user's own Claude Code settings.
+            # This cuts what Claude reads per step from ~79k to ~13k tokens.
+            "--tools", "",
+            "--disable-slash-commands",
+            "--setting-sources", "",
+            "--no-session-persistence",
+            "--exclude-dynamic-system-prompt-sections",
+            "--system-prompt", system_prompt(),
         ]
+        if blocked:
+            cmd += ["--disallowedTools", ",".join(blocked)]
         proc = subprocess.Popen(
             cmd, cwd=HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
@@ -352,7 +373,11 @@ class Router:
         hard = self.smart and is_hard(text)
         who = self.smart if hard else self.fast
         reply = self._ask(who, note + text)
-        if who is self.fast and self.smart and FAIL.search(reply):
+        acted = [n for n, _ in who.last_steps
+                 if n.split("__")[-1] not in ("Snapshot", "Screenshot", "Scrape", "DisplayInventory")]
+        if who is self.fast and self.smart and FAIL.search(reply) and not acted:
+            # Hand off only when the quick attempt got nowhere; if it already did things,
+            # redoing everything with the slower model doubles the wait (seen: 50 s).
             print("(fast model got stuck; asking the smart model)")
             who = self.smart
             reply = self._ask(who, note + text + f"\n(A quicker attempt said: {reply!r}. "
@@ -420,20 +445,36 @@ def main():
 
     # ---- listening ------------------------------------------------------------
     def speculate():
-        """Transcribe what's been said so far while the key is still held
-        (idea from Opensky, MIT). If you've stopped talking by the time you let go,
-        this transcript is used straight away."""
+        """While you talk, transcribe what's been said so far (idea from Opensky, MIT).
+        - On the GPU it shows a live transcript on the bar with the language it hears.
+          Every pass re-hears everything from the start, so when it realises you're
+          speaking another language, the words already shown are redone in that one.
+        - At each pause it makes a full-quality transcript; if you've stopped talking by
+          the time it sends, that one is used straight away."""
+        live = CFG.get("live_transcript", True)
+        last_n, shown_lang = 0, None
         while rec.active:
-            time.sleep(0.5)
+            time.sleep(0.35)
             r = model.get("r")
             audio = rec.snapshot()
-            if not r or len(audio) < RATE * 0.8 or (spec.get("n") or 0) >= len(audio) - RATE * 0.3:
+            if not r or len(audio) < RATE * 0.6 or last_n >= len(audio) - RATE * 0.25:
                 continue
-            if r.is_silent(audio[-int(RATE * 0.4):]):
-                try:
-                    spec.update(n=len(audio), raw=r.raw(audio))
-                except Exception:
-                    spec.clear()
+            paused = r.is_silent(audio[-int(RATE * 0.4):])
+            if not paused and not (live and r.device == "cuda"):
+                continue
+            try:
+                text, lang = r.raw(audio, quick=not paused)
+            except Exception:
+                spec.clear()
+                continue
+            last_n = len(audio)
+            if paused:
+                spec.update(n=len(audio), raw=(text, lang))
+            if text and rec.active:
+                if shown_lang and lang != shown_lang:
+                    print(f"(switched to {LANG_NAMES.get(lang, lang)}; re-heard it all: {text!r})")
+                shown_lang = lang
+                bar.call(bar.set_state, "listening", f"{lang.upper()} · {text}")
 
     listen = {"auto": False}
     end_lock = threading.Lock()
@@ -516,27 +557,37 @@ def main():
                 end_listen()
 
     # ---- doing --------------------------------------------------------------------
-    def handle(text):
+    def handle(text, lang="en", typed=False):
         """Returns (reply, how): instant / learned / claude."""
+        from intents import screen_context
+        lang_note = ("(Typed, not spoken: reply in the language it's written in.)" if typed else
+                     f"(Spoken in {LANG_NAMES.get(lang, lang)}: reply in {LANG_NAMES.get(lang, lang)}.)")
+
+        def context():
+            try:
+                return screen_context() + " " + lang_note + "\n"
+            except Exception:
+                return lang_note + "\n"
+
         if memory and last_fast["text"] and is_wrong(text):
             wrong_req = last_fast["text"]
             memory.forget(wrong_req)
             last_fast["text"] = None
             print(f"(forgot the shortcut for {wrong_req!r}; asking Claude)")
-            return router.run(wrong_req, note="(The quick shortcut I ran for this did the wrong "
-                                              "thing; please do it properly.)\n"), "claude"
+            return router.run(wrong_req, note=context() + "(The quick shortcut I ran for this did "
+                                              "the wrong thing; please do it properly.)\n"), "claude"
         blocked = memory and memory.blocked(text)
         if memory and not blocked:
             entry = memory.lookup(text)
             if entry:
                 return memory.replay(entry), "learned"
         if quick and not blocked:
-            reply = quick.handle(text)
+            reply = quick.handle(text, lang)
             if reply:
                 return reply, "instant"
-        note = ""
+        note = context()
         if done_directly:
-            note = ("(For context: since your last message I already did these directly: "
+            note += ("(For context: since your last message I already did these directly: "
                     + "; ".join(done_directly[-5:]) + ".)\n")
             done_directly.clear()
         reply = router.run(text, note=note)
@@ -549,20 +600,24 @@ def main():
             kind, payload, early = jobs.get()
             try:
                 text = payload
+                r = model.get("r")
+                lang = r.lang if r else (CFG.get("languages") or ["en"])[0]
                 if kind == "audio":
                     bar.call(bar.set_state, "working", "Transcribing...")
                     while "r" not in model:
                         time.sleep(0.1)
                     t0 = time.time()
                     text = model["r"].transcribe(payload, raw=early)
-                    print(f"(heard in {time.time() - t0:.2f}s{', early' if early is not None else ''})")
+                    lang = model["r"].lang
+                    print(f"(heard in {time.time() - t0:.2f}s{', early' if early is not None else ''}, "
+                          f"{LANG_NAMES.get(lang, lang)})")
                     if not text:
                         bar.call(bar.set_state, "idle", "Didn't catch that")
                         continue
                 print(time.strftime("\n[%H:%M:%S] ") + f"You: {text}")
                 bar.call(bar.set_state, "working", text)
                 start = time.time()
-                reply, how = handle(text)
+                reply, how = handle(text, lang, typed=(kind == "text"))
                 if how in ("instant", "learned"):
                     done_directly.append(f"{text!r} -> {reply}")
                     last_fast["text"] = text

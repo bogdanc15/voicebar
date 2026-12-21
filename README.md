@@ -4,6 +4,8 @@ A floating voice bar at the top of your Windows screen. Click the mic, say what 
 
 > Unofficial project. Not made by, affiliated with or endorsed by Anthropic.
 
+Speak **English, Spanish or Romanian**. It works out which one you're speaking, shows what it hears live on the bar (e.g. `RO · deschide Spotify`), and if it realises halfway through that you switched language, it re-hears everything you said in the new one. Replies come back in the language you spoke.
+
 How it works: your mic → Whisper large-v3-turbo on your PC (offline) → an instant command, a learned shortcut, or Claude Code with [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) clicking and typing for you.
 
 ## Install
@@ -37,7 +39,7 @@ Run `uninstall.ps1` in the VoiceBar folder (right-click → Run with PowerShell)
 
 ## How it gets fast
 
-1. **Instant commands** run on your PC in under a second, with no Claude call:
+1. **Instant commands** run on your PC in under a second, with no Claude call, in all three languages ("skip this song", "pasa la canción", "dă skip"):
    - open, close or switch to an app or website
    - search YouTube or Google
    - pause, play, next or previous song, mute, volume
@@ -46,7 +48,8 @@ Run `uninstall.ps1` in the VoiceBar folder (right-click → Run with PowerShell)
    - click a button by its name in the window in front ("click Send")
 2. **Learned shortcuts** (idea from WINDOLIVE): when Claude does a request with only simple steps (open an app, key combos, typing, waiting), the steps are saved in `learned.json`. Next time they replay instantly. Say **"no, that's wrong"** right after a shortcut or instant command, and it's forgotten and handed to Claude.
 3. **Early transcription** (idea from Opensky): it transcribes while you're still holding the key, so when you let go the text is usually ready at once.
-4. **Fast and smart models** (idea from WINDOLIVE): everyday requests go to Haiku. Multi-step ones, with "then", several "and"s or long requests, go to Sonnet, as does anything Haiku gets stuck on. Both stay running, so neither has to start up first.
+4. **Lean Claude:** VoiceBar starts Claude Code without its coding tools, default instructions or your own Claude Code settings, so each step reads ~13k tokens instead of ~79k, and it sends a list of the open windows with each request so Claude rarely needs a screenshot first.
+5. **Fast and smart models** (idea from WINDOLIVE): everyday requests go to Haiku. Multi-step ones, with "then", several "and"s or long requests, go to Sonnet, as does anything Haiku gets stuck on. Both stay running, so neither has to start up first.
 
 Ideas adapted from [Opensky](https://github.com/saadkamal/opensky), [WINDOLIVE](https://github.com/mustafabushra/WINDOLIVE) and [Skywin](https://github.com/Aditya-eng/Skywin), all MIT-licensed.
 
@@ -61,8 +64,11 @@ Ideas adapted from [Opensky](https://github.com/saadkamal/opensky), [WINDOLIVE](
 | Setting | What it does |
 |---|---|
 | `talk_hotkey`, `cancel_hotkey`, `quit_hotkey`, `toggle_bar_hotkey` | Key combos |
-| `whisper_model`, `whisper_device`, `whisper_cpu_model` | Speech model (GPU `large-v3-turbo`, CPU fallback `small.en`) |
-| `language` | `en` |
+| `whisper_model`, `whisper_device`, `whisper_cpu_model` | Speech model (GPU `large-v3-turbo`, CPU fallback `small`) |
+| `languages` | Languages you speak: `["en", "es", "ro"]`. Fewer = slightly faster and never confused |
+| `language_stickiness` | Head start for the language you used last on short phrases (`1.5`) |
+| `language_sure` | Below this confidence, it transcribes in the top two languages and keeps the clearer one (`0.8`) |
+| `live_transcript` | Show what it hears while you talk (GPU only) |
 | `claude_model`, `claude_effort` | Fast model (`haiku`, `low`) |
 | `smart_model`, `smart_effort` | Smart model for hard requests (`sonnet`, `medium`). Set to `null` to use only the fast model |
 | `instant_commands`, `learn_shortcuts`, `early_transcription` | Turn each speed feature on or off |

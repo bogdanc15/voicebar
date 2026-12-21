@@ -3,6 +3,11 @@
 - Runs Whisper large-v3-turbo on the GPU (falls back to the CPU if CUDA fails).
 - Primes Whisper with the names of the apps on this PC plus your own
   vocabulary.txt, so it spells "CapCut", "Viber", "Discord" right.
+- Understands English, Spanish and Romanian ("languages" in config.json): it detects
+  which one you're speaking, leans towards the language you used last for short
+  phrases, and when two languages are close it transcribes both and keeps the one
+  Whisper is more sure of. While you talk, the live transcript is redone in the new
+  language as soon as the detection changes its mind.
 - Applies corrections.json (things it misheard -> what you meant) after transcribing.
 - Learns: when you correct a transcript from the bar's right-click menu, the
   changed words are added to corrections.json and vocabulary.txt automatically.
@@ -69,20 +74,38 @@ def user_vocabulary():
             if l.strip() and not l.startswith("#")]
 
 
-def build_prompt(vocab, apps):
-    """Whisper's initial prompt: a short context sentence plus names to spell right."""
+PROMPT_INTRO = {
+    "en": ("Voice commands for a Windows PC, e.g. open an app, play music, search the web. ", "Names: "),
+    "es": ("Comandos de voz para un PC con Windows, por ejemplo: abre una aplicación, pon música, "
+           "busca en internet. ", "Nombres: "),
+    "ro": ("Comenzi vocale pentru un PC cu Windows, de exemplu: deschide o aplicație, pune muzică, "
+           "caută pe internet. ", "Nume: "),
+}
+
+
+def build_prompt(vocab, apps, lang="en"):
+    """Whisper's initial prompt, in the spoken language: a short context sentence plus
+    names to spell right."""
     words, seen = [], set()
     for w in vocab + apps:
         if w.lower() not in seen:
             seen.add(w.lower())
             words.append(w)
-    text = "Voice commands for a Windows PC, e.g. open an app, play music, search the web. "
-    out = text + "Names: "
+    intro, label = PROMPT_INTRO.get(lang, PROMPT_INTRO["en"])
+    out = intro + label
     for w in words:  # keep it well under Whisper's ~224-token prompt limit
         if len(out) + len(w) + 2 > 700:
             break
         out += w + ", "
     return out.rstrip(", ") + "."
+
+
+def _is_prompt_echo(text):
+    """Whisper sometimes repeats its prompt when it hears silence."""
+    t = text.strip().lower()
+    bare = t.rstrip(".!?:, ")
+    return any(t.startswith(intro[:25].lower()) or bare == label.strip().rstrip(":").lower()
+               or t.startswith(label.strip().lower()) for intro, label in PROMPT_INTRO.values())
 
 
 # ---- corrections -----------------------------------------------------------------
@@ -141,6 +164,8 @@ def learn(heard, meant):
 class Recognizer:
     def __init__(self, cfg):
         self.cfg = cfg
+        self.languages = [l for l in (cfg.get("languages") or [cfg.get("language") or "en"]) if l]
+        self.lang = self.languages[0]   # the language you spoke last (a tie-breaker)
         self.apps = installed_app_names()
         self.model, self.device = self._load()
         self.last = None  # (audio_path, text) of the most recent command
@@ -159,7 +184,9 @@ class Recognizer:
                 return m, "cuda"
             except Exception as e:
                 print(f"GPU speech failed ({e}); using the CPU instead.")
-        cpu_name = self.cfg.get("whisper_cpu_model", "small.en")
+        cpu_name = self.cfg.get("whisper_cpu_model", "small")
+        if cpu_name.endswith(".en") and self.languages != ["en"]:
+            cpu_name = cpu_name[:-3]  # English-only models can't do Spanish or Romanian
         print(f"Loading speech model '{cpu_name}' on the CPU...")
         return WhisperModel(cpu_name, device="cpu", compute_type="int8"), "cpu"
 
@@ -171,36 +198,65 @@ class Recognizer:
             audio = audio * (0.7 / peak)
         return audio.astype(np.float32)
 
-    def raw(self, audio):
-        """Plain Whisper transcript (no corrections, nothing saved). Thread-safe."""
+    # -- language ---------------------------------------------------------------------
+    def detect(self, audio, prior=None):
+        """Scores for each allowed language, best first: [(lang, score), ...].
+        The language you spoke last gets a small head start, because detection
+        is shaky on two or three words ("Spotify" sounds the same everywhere)."""
+        if len(self.languages) == 1:
+            return [(self.languages[0], 1.0)]
+        _, _, probs = self.model.detect_language(audio=audio, vad_filter=True)
+        probs = dict(probs)
+        prior = prior or self.lang
+        bonus = float(self.cfg.get("language_stickiness", 1.5))
+        scores = {l: probs.get(l, 0.0) * (bonus if l == prior else 1.0) for l in self.languages}
+        total = sum(scores.values()) or 1.0
+        return sorted(((l, v / total) for l, v in scores.items()), key=lambda x: -x[1])
+
+    def _transcribe_in(self, audio, lang, quick=False):
+        """(text, confidence) for `audio` transcribed as `lang`."""
+        segments, _ = self.model.transcribe(
+            audio,
+            language=lang,
+            beam_size=3 if quick else 5,
+            best_of=3 if quick else 5,
+            temperature=[0.0] if quick else [0.0, 0.2, 0.4],
+            initial_prompt=build_prompt(user_vocabulary(), self.apps, lang),
+            condition_on_previous_text=False,
+            without_timestamps=True,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 700, "speech_pad_ms": 300},
+            no_speech_threshold=0.6,
+        )
+        segs = list(segments)
+        text = " ".join(x.text.strip() for x in segs).strip()
+        conf = (sum(x.avg_logprob for x in segs) / len(segs)) if segs else -9.0
+        return ("" if _is_prompt_echo(text) else text), conf
+
+    def raw(self, audio, quick=False):
+        """(transcript, language) with no corrections and nothing saved. Thread-safe.
+        When two languages are close, both are tried and the one Whisper is more
+        confident in wins."""
         audio = self._clean_audio(audio)
-        prompt = build_prompt(user_vocabulary(), self.apps)
         with self.lock:
-            segments, _ = self.model.transcribe(
-                audio,
-                language=self.cfg.get("language") or None,
-                beam_size=5,
-                best_of=5,
-                temperature=[0.0, 0.2, 0.4],
-                initial_prompt=prompt,
-                condition_on_previous_text=False,
-                without_timestamps=True,
-                vad_filter=True,
-                vad_parameters={"min_silence_duration_ms": 700, "speech_pad_ms": 300},
-                no_speech_threshold=0.6,
-            )
-            raw = " ".join(s.text.strip() for s in segments).strip()
-        # Whisper sometimes echoes its prompt on silence; drop that.
-        if raw.lower().startswith("voice commands for a windows pc") or raw.startswith("Names:"):
-            raw = ""
-        return raw
+            ranked = self.detect(audio)
+            best, p = ranked[0]
+            text, conf = self._transcribe_in(audio, best, quick)
+            if (not quick and len(ranked) > 1 and p < float(self.cfg.get("language_sure", 0.8))):
+                other = ranked[1][0]
+                text2, conf2 = self._transcribe_in(audio, other)
+                if conf2 > conf + 0.05 and text2:
+                    print(f"(language: {other} beat {best}: {conf2:.2f} vs {conf:.2f})")
+                    return text2, other
+            return text, best
 
     def transcribe(self, audio, raw=None):
         """Final transcript with your corrections applied; the recording is kept in
-        history/. Pass `raw` to reuse an early (speculative) transcript."""
-        if raw is None:
-            raw = self.raw(audio)
-        text = apply_corrections(raw, load_corrections())
+        history/. Pass `raw` ((text, lang)) to reuse an early (speculative) transcript.
+        The language is left in self.lang."""
+        text, lang = raw if raw is not None else self.raw(audio)
+        self.lang = lang
+        text = apply_corrections(text, load_corrections())
         self._save(self._clean_audio(audio), text)
         return text
 
