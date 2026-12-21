@@ -1,0 +1,12 @@
+# Each person's own files (created on their PC, never published)
+.venv/
+history/
+corrections.json
+learned.json
+vocabulary.txt
+voicebar.log
+mcp.json
+__pycache__/
+*.pyc
+# Built installer: published as a release download instead
+installer/setup.exe

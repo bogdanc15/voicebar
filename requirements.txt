@@ -1,0 +1,11 @@
+faster-whisper==1.2.1
+ctranslate2==4.9.4
+numpy==2.5.5
+sounddevice==0.5.6
+keyboard==0.13.5
+pyttsx3==2.99
+pillow==13.0.0
+uiautomation==2.0.29
+pystray==0.19.5
+pywin32==312
+uv==0.14.0

@@ -1,0 +1,29 @@
+{
+  "talk_hotkey": "ctrl+space",
+  "cancel_hotkey": "ctrl+alt+c",
+  "quit_hotkey": "ctrl+alt+q",
+  "whisper_model": "large-v3-turbo",
+  "whisper_device": "auto",
+  "whisper_cpu_model": "small.en",
+  "language": "en",
+  "claude_model": "haiku",
+  "claude_effort": "low",
+  "smart_model": "sonnet",
+  "smart_effort": "medium",
+  "instant_commands": true,
+  "learn_shortcuts": true,
+  "early_transcription": true,
+  "auto_send_after_silence": 0.8,
+  "voice_threshold": 0.015,
+  "tap_to_talk": true,
+  "toggle_bar_hotkey": "ctrl+alt+b",
+  "speak_replies": false,
+  "remember_minutes": 5,
+  "auto_update": true,
+  "update_check_hours": 4,
+  "allowed_tools": [
+    "App", "Click", "Type", "Scroll", "Move", "Shortcut", "Wait", "WaitFor",
+    "Snapshot", "Screenshot", "Scrape", "Clipboard", "MultiSelect", "MultiEdit",
+    "Notification", "DisplayInventory", "ControlStatus"
+  ]
+}

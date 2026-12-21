@@ -1,0 +1,91 @@
+# VoiceBar
+
+A floating voice bar at the top of your Windows screen. Click the mic, say what you want ("open Spotify and play my liked songs", "close Discord", "search YouTube for lo-fi"), and it does it on your PC. It runs on **your own Claude subscription** through Claude Code. No API key needed.
+
+> Unofficial project. Not made by, affiliated with or endorsed by Anthropic.
+
+How it works: your mic → Whisper large-v3-turbo on your PC (offline) → an instant command, a learned shortcut, or Claude Code with [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) clicking and typing for you.
+
+## Install
+
+1. Download **setup.exe** from the [latest release](../../releases/latest) and run it.
+   Windows SmartScreen may warn about an unknown app: click **More info → Run anyway**.
+2. Press Enter to install to the default folder, or type another one.
+3. It installs what's missing (Python 3.14, the app's packages, GPU speech libraries if you have an NVIDIA card, Claude Code), downloads the speech model, adds VoiceBar to your **Desktop** and Start menu, and starts it at sign-in.
+4. When asked, **sign in with your Claude account** in the browser window that opens. You need a Claude Pro or Max plan (or a Claude Console account).
+
+That's it: the bar appears at the top of your screen. Run setup.exe again any time to repair the install; your settings are kept.
+
+**Requirements:** Windows 10 or 11, a microphone, and internet for setup. An NVIDIA graphics card makes speech recognition faster but isn't required.
+
+### Updates
+
+VoiceBar updates itself. It checks GitHub for a new release a minute after it starts and then every 4 hours, waits until it isn't doing anything, installs the update and restarts. Your settings, corrections, learned shortcuts and recordings are kept. Tray icon → **Check for updates** checks right away. Set `"auto_update": false` in `config.json` to turn it off.
+
+### Uninstall
+
+Run `uninstall.ps1` in the VoiceBar folder (right-click → Run with PowerShell). It removes the shortcuts and, if you agree, the folder. Claude Code and Python are left alone.
+
+## Use
+
+- **Talk, hands-free:** click the mic or **tap Ctrl+Space** once, then speak. It sends by itself as soon as you stop talking (after a 0.8 s pause, set with `auto_send_after_silence`). Click or tap again to send early.
+- **Talk, hold to send:** hold **Ctrl+Space** while you speak and let go to send.
+- **Type:** click the bar, type, press **Enter**.
+- **Ctrl+Alt+C** stops the current task. **Ctrl+Alt+B** shows or hides the bar. **Ctrl+Alt+Q** quits.
+- **Tray icon** (by the clock): show/hide the bar, correct what it heard, stop, Open at login, open the folder or the log, check for updates, quit.
+- **Drag** the bar by its left icon. **Right-click** for the menu.
+
+## How it gets fast
+
+1. **Instant commands** run on your PC in under a second, with no Claude call:
+   - open, close or switch to an app or website
+   - search YouTube or Google
+   - pause, play, next or previous song, mute, volume
+   - show the desktop
+   - press a key ("press enter", "press control s")
+   - click a button by its name in the window in front ("click Send")
+2. **Learned shortcuts** (idea from WINDOLIVE): when Claude does a request with only simple steps (open an app, key combos, typing, waiting), the steps are saved in `learned.json`. Next time they replay instantly. Say **"no, that's wrong"** right after a shortcut or instant command, and it's forgotten and handed to Claude.
+3. **Early transcription** (idea from Opensky): it transcribes while you're still holding the key, so when you let go the text is usually ready at once.
+4. **Fast and smart models** (idea from WINDOLIVE): everyday requests go to Haiku. Multi-step ones, with "then", several "and"s or long requests, go to Sonnet, as does anything Haiku gets stuck on. Both stay running, so neither has to start up first.
+
+Ideas adapted from [Opensky](https://github.com/saadkamal/opensky), [WINDOLIVE](https://github.com/mustafabushra/WINDOLIVE) and [Skywin](https://github.com/Aditya-eng/Skywin), all MIT-licensed.
+
+## Teaching it your words
+
+- **Right-click → Correct what it heard...** Fix the wrong words. It remembers them in `corrections.json`, and new words go into `vocabulary.txt`.
+- **`vocabulary.txt`** lists names and words to recognise, one per line. App names from your Desktop and Start menu are added automatically.
+- **`history/`** keeps the last 200 recordings with what they were heard as (or what you corrected them to).
+
+## Settings (`config.json`)
+
+| Setting | What it does |
+|---|---|
+| `talk_hotkey`, `cancel_hotkey`, `quit_hotkey`, `toggle_bar_hotkey` | Key combos |
+| `whisper_model`, `whisper_device`, `whisper_cpu_model` | Speech model (GPU `large-v3-turbo`, CPU fallback `small.en`) |
+| `language` | `en` |
+| `claude_model`, `claude_effort` | Fast model (`haiku`, `low`) |
+| `smart_model`, `smart_effort` | Smart model for hard requests (`sonnet`, `medium`). Set to `null` to use only the fast model |
+| `instant_commands`, `learn_shortcuts`, `early_transcription` | Turn each speed feature on or off |
+| `auto_send_after_silence` | Seconds of quiet before a hands-free command is sent (`0.8`) |
+| `voice_threshold`, `tap_to_talk` | Loudness that counts as speech; whether a quick Ctrl+Space tap starts hands-free mode |
+| `auto_update`, `update_check_hours` | Automatic updates from GitHub releases |
+| `speak_replies` | Read answers aloud (off) |
+| `remember_minutes` | How long follow-ups keep context |
+| `allowed_tools` | Windows-MCP tools Claude may use. PowerShell, FileSystem, Registry and Process are left out on purpose |
+
+## Safety
+
+Claude acts without asking for confirmation, so it's told never to type passwords or payment details and never to complete a purchase. The Windows-MCP tools that run commands, edit files or the registry, or kill processes are not allowed.
+
+## For developers: releasing an update
+
+1. Change the code, bump `"version"` in `app.json` (e.g. `1.1.0`), commit and push.
+2. Build the installer: `powershell -File installer\build.ps1`.
+3. Publish a release tagged with that version, with setup.exe attached:
+   `gh release create v1.1.0 installer\setup.exe --title "VoiceBar 1.1.0" --notes "What changed"`
+
+Everyone's VoiceBar picks up the release within a few hours.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

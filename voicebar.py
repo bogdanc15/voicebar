@@ -1,0 +1,675 @@
+"""Hold a hotkey, speak, and Claude does it on your PC through Windows-MCP.
+
+Speech is transcribed locally with faster-whisper; the text goes to Claude Code
+(headless, on your Claude plan), which acts with the Windows-MCP tools.
+"""
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import winsound
+from pathlib import Path
+
+import keyboard
+import numpy as np
+import sounddevice as sd
+
+HERE = Path(__file__).resolve().parent
+CFG = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
+
+# Running hidden (pythonw): there is no console, so send all output to a log file.
+if sys.stdout is None or sys.stderr is None:
+    _log = open(HERE / "voicebar.log", "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stderr = _log
+
+def single_instance():
+    """Only one copy at a time (e.g. started at login and again from the desktop)."""
+    import ctypes
+    global _mutex
+    k = ctypes.windll.kernel32
+    # After an update the old copy is still closing: wait for it instead of quitting.
+    tries = 60 if "--after-update" in sys.argv else 1
+    for _ in range(tries):
+        _mutex = k.CreateMutexW(None, False, "VoiceBar.SingleInstance")
+        if k.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
+            return
+        k.CloseHandle(_mutex)
+        time.sleep(0.5)
+    winsound.MessageBeep()
+    sys.exit(0)
+
+
+def _find_claude():
+    import shutil
+    for c in (shutil.which("claude"), Path.home() / ".local" / "bin" / "claude.exe"):
+        if c and Path(c).exists():
+            return str(c)
+    raise SystemExit("Claude Code (claude.exe) not found. Run setup.ps1 first.")
+
+
+CLAUDE = _find_claude()
+# Load the Windows-MCP tools up front instead of Claude looking them up on first use
+# (saves a round trip per session).
+os.environ["ENABLE_TOOL_SEARCH"] = "false"
+
+
+def mcp_config():
+    """Windows-MCP server settings, written next to the app with this PC's paths."""
+    import shutil
+    uvx = HERE / ".venv" / "Scripts" / "uvx.exe"
+    uvx = str(uvx) if uvx.exists() else (shutil.which("uvx") or "uvx")
+    cfg = {"mcpServers": {"windows-mcp": {
+        "type": "stdio", "command": uvx, "args": ["windows-mcp", "serve", "--no-control"],
+        "env": {"ANONYMIZED_TELEMETRY": "false", "WINDOWS_MCP_DISABLE_FLASH": "1",
+                "WINDOWS_MCP_EXCLUDE_PROCESSES": "pythonw.exe"}}}}
+    path = HERE / "mcp.json"
+    path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    return str(path)
+RATE = 16000
+
+SYSTEM_PROMPT = (
+    "You are controlling the user's Windows PC by voice. Each message is speech-to-text "
+    "and may contain transcription mistakes, so read it sensibly. Act right away with the "
+    "windows-mcp tools; do not ask for confirmation for ordinary actions like opening apps, "
+    "clicking, typing, scrolling or switching windows. Prefer the App tool to open or switch "
+    "apps and the Shortcut tool for keyboard shortcuts, and use Snapshot (not Screenshot) to "
+    "find controls unless you really need to see pixels. Do exactly what the user asks without "
+    "asking for confirmation; they cannot answer follow-up questions mid-task. Only if a "
+    "request is truly impossible to interpret, say so briefly instead of guessing at something "
+    "destructive. Never type passwords or payment details and never complete a purchase or "
+    "payment; say the user has to do that step. Be fast: use as few tool calls as possible, "
+    "don't take a Snapshot just to double-check something you already did (e.g. after the App "
+    "tool launches an app), and don't explain. Always reply in English. End with ONE short, "
+    "plain sentence saying what you did, suitable for reading aloud (no markdown)."
+)
+
+_speaker = threading.local()
+
+
+def say(text):
+    """Print the reply and read it aloud (from whichever thread calls it)."""
+    print(f"Claude: {text}")
+    if not (CFG.get("speak_replies") and text):
+        return
+    try:
+        if not hasattr(_speaker, "engine"):
+            import pythoncom
+            import pyttsx3
+            pythoncom.CoInitialize()
+            _speaker.engine = pyttsx3.init()
+            for v in _speaker.engine.getProperty("voices"):  # prefer an English voice
+                if "english" in (v.name or "").lower() or "en-" in (v.id or "").lower():
+                    _speaker.engine.setProperty("voice", v.id)
+                    break
+        _speaker.engine.say(text)
+        _speaker.engine.runAndWait()
+    except Exception as e:  # speech output is optional
+        print(f"(speech output failed: {e})")
+
+
+class Recorder:
+    """Microphone recording that starts and stops on demand (hotkey or mic button)."""
+
+    def __init__(self):
+        self.stream = None
+        self.chunks = []
+
+    @property
+    def active(self):
+        return self.stream is not None
+
+    def start(self):
+        self.chunks = []
+        self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32",
+                                     callback=lambda i, f, t, s: self.chunks.append(i.copy()))
+        self.stream.start()
+
+    def tail(self, seconds):
+        """The last `seconds` of audio recorded so far."""
+        need, parts = int(RATE * seconds), []
+        for c in reversed(list(self.chunks)):
+            parts.append(c[:, 0])
+            need -= len(c)
+            if need <= 0:
+                break
+        return np.concatenate(parts[::-1])[-int(RATE * seconds):] if parts else np.zeros(0, np.float32)
+
+    def snapshot(self):
+        """What's been recorded so far (while still recording)."""
+        chunks = list(self.chunks)
+        return np.concatenate(chunks)[:, 0] if chunks else np.zeros(0, np.float32)
+
+    def stop(self):
+        s, self.stream = self.stream, None
+        if s:
+            s.stop()
+            s.close()
+        return np.concatenate(self.chunks)[:, 0] if self.chunks else np.zeros(0, np.float32)
+
+
+def system_prompt():
+    """The base instructions plus the app names on this PC, so Claude can work out
+    what a misheard name was meant to be."""
+    from speech import installed_app_names, user_vocabulary
+    names = ", ".join(dict.fromkeys(user_vocabulary() + installed_app_names(80)))
+    return SYSTEM_PROMPT + (
+        " UNDERSTANDING THE REQUEST: the text comes from speech recognition, so before acting, "
+        "think about what the user most likely meant. Words that sound alike get swapped "
+        "(e.g. 'this cord' = Discord, 'cap cut' = CapCut, 'vibe her' = Viber, 'like songs' = "
+        "Liked Songs). Match names against the apps on this PC and the windows that are open; "
+        "if one interpretation clearly fits, act on it. Apps and shortcuts on this PC: "
+        f"{names}."
+    )
+
+
+class Claude:
+    """One Claude Code process (with Windows-MCP connected) kept running between
+    commands, fed over stdin as stream-json, so start-up is paid only once.
+    After `remember_minutes` idle it is swapped for a fresh one in the background
+    (new conversation, still warm)."""
+
+    def __init__(self, model, effort):
+        self.model, self.effort = model, effort
+        self.last_steps = []  # (tool name, input) of the tool calls that worked last run
+        self.lock = threading.Lock()
+        self.proc = None
+        self.lines = None
+        self.busy = False
+        self.last_used = None
+        self.cancelled = False
+        self.start()
+        threading.Thread(target=self._idle_reset, daemon=True).start()
+
+    def start(self):
+        allowed = ",".join(f"mcp__windows-mcp__{t}" for t in CFG["allowed_tools"])
+        cmd = [
+            CLAUDE, "-p",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json", "--verbose",
+            "--model", self.model,
+            "--mcp-config", mcp_config(),
+            "--strict-mcp-config",
+            "--allowedTools", allowed,
+            "--effort", self.effort,
+            "--append-system-prompt", system_prompt(),
+        ]
+        proc = subprocess.Popen(
+            cmd, cwd=HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        lines = queue.Queue()
+
+        def pump():
+            for line in proc.stdout:
+                lines.put(line)
+            lines.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
+        with self.lock:
+            old, self.proc, self.lines, self.last_used = self.proc, proc, lines, None
+        if old:
+            self._kill(old)
+
+    @staticmethod
+    def _kill(proc):
+        if proc.poll() is None:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                           capture_output=True)
+
+    def _idle_reset(self):
+        limit = CFG.get("remember_minutes", 5) * 60
+        while True:
+            time.sleep(10)
+            if not self.busy and self.last_used and time.time() - self.last_used > limit:
+                self.start()
+
+    def run(self, text):
+        if self.proc.poll() is not None:
+            self.start()
+        proc, lines = self.proc, self.lines
+        self.busy, self.cancelled = True, False
+        try:
+            msg = {"type": "user", "message": {"role": "user", "content": text}}
+            proc.stdin.write(json.dumps(msg) + "\n")
+            proc.stdin.flush()
+            other = ""
+            pending, self.last_steps = {}, []
+            while True:
+                line = lines.get()
+                if line is None:
+                    self.start()
+                    if self.cancelled:
+                        return "Stopped."
+                    return f"Something went wrong: {other.strip()[:200] or 'Claude exited.'}"
+                try:
+                    ev = json.loads(line)
+                except json.JSONDecodeError:
+                    other = line
+                    continue
+                msg_obj = ev.get("message")
+                content = msg_obj.get("content") if isinstance(msg_obj, dict) else None
+                for part in content if isinstance(content, list) else []:
+                    if not isinstance(part, dict):
+                        continue
+                    if part.get("type") == "tool_use":
+                        pending[part.get("id")] = (part.get("name", ""), part.get("input") or {})
+                    elif part.get("type") == "tool_result" and not part.get("is_error"):
+                        step = pending.pop(part.get("tool_use_id"), None)
+                        if step:
+                            self.last_steps.append(step)
+                if ev.get("type") == "result":
+                    self.last_used = time.time()
+                    return (ev.get("result") or "Done.").strip()
+        except OSError:
+            self.start()
+            return "Stopped." if self.cancelled else "Claude closed unexpectedly; restarted it."
+        finally:
+            self.busy = False
+
+    def cancel(self):
+        if self.busy:
+            self.cancelled = True
+            self._kill(self.proc)
+            return True
+        return False
+
+    def close(self):
+        if self.proc:
+            self._kill(self.proc)
+
+
+class SilenceDetector:
+    """Decides when you've finished talking. The room's noise level is learned from
+    the quiet gaps (10th-percentile loudness), speech counts once it lasts ~150 ms,
+    and a pause of `auto_send_after_silence` seconds after speech means "send"."""
+
+    def __init__(self):
+        self.pause = float(CFG.get("auto_send_after_silence", 0.8))
+        self.base = float(CFG.get("voice_threshold", 0.015))
+        self.started, self.voiced, self.last_voice = False, 0, 0.0
+
+    def update(self, audio, elapsed):
+        """Returns "send", "nothing" (no speech at all), or None (keep listening)."""
+        if elapsed > 30:
+            return "send"
+        if elapsed < 0.25:                 # skip the start beep's echo
+            return None
+        n = len(audio) // 480              # 30 ms frames
+        if n < 4:
+            return None
+        frames = np.sqrt(np.mean(np.square(audio[: n * 480].reshape(n, 480)), axis=1))
+        thr = max(self.base, float(np.percentile(frames, 10)) * 3.0)
+        voice = float(np.mean(frames[-3:])) > thr
+        self.voiced = self.voiced + 1 if voice else 0
+        if self.voiced >= 3:
+            self.started = True
+        if voice:
+            self.last_voice = elapsed
+        if self.started and elapsed - self.last_voice >= self.pause:
+            return "send"
+        if not self.started and elapsed > 8:
+            return "nothing"
+        return None
+
+
+FAIL = re.compile(r"\b(?:couldn'?t|can'?t|cannot|unable|wasn'?t able|failed|not sure|"
+                  r"didn'?t (?:work|find|open))\b", re.I)
+COMPLEX = re.compile(r"\b(?:then|after that|afterwards|and also|once that'?s done)\b", re.I)
+
+
+def is_hard(text):
+    """Multi-step or long requests go to the smart model."""
+    return (len(text.split()) > 20 or bool(COMPLEX.search(text))
+            or len(re.findall(r"\band\b", text, re.I)) >= 2)
+
+
+class Router:
+    """Two warm Claude processes: a fast one (Haiku) for everyday requests and a
+    smart one (Sonnet) for multi-step requests or when the fast one gets stuck.
+    Adapted from WINDOLIVE's "strong model plans, fast model acts" idea, on your Claude plan."""
+
+    def __init__(self):
+        self.fast = Claude(CFG["claude_model"], CFG.get("claude_effort", "low"))
+        smart = CFG.get("smart_model")
+        self.smart = Claude(smart, CFG.get("smart_effort", "medium")) if smart else None
+        self.history = []        # recent (request, reply), shared so either model has context
+        self.last_used = None
+        self.used = None
+
+    def _context(self, who):
+        if who.seen == len(self.history) or not self.history:
+            return ""
+        recent = self.history[max(who.seen, len(self.history) - 4):]
+        return ("(Recent requests handled elsewhere, for context: " +
+                "; ".join(f"{q!r} -> {a!r}" for q, a in recent) + ")\n")
+
+    def run(self, text, note=""):
+        hard = self.smart and is_hard(text)
+        who = self.smart if hard else self.fast
+        reply = self._ask(who, note + text)
+        if who is self.fast and self.smart and FAIL.search(reply):
+            print("(fast model got stuck; asking the smart model)")
+            who = self.smart
+            reply = self._ask(who, note + text + f"\n(A quicker attempt said: {reply!r}. "
+                              "Please try again properly.)")
+        self.history.append((text, reply))
+        for c in (self.fast, self.smart):
+            if c:
+                c.seen = len(self.history) if c is who else getattr(c, "seen", 0)
+        self.used = who
+        return reply
+
+    def _ask(self, who, text):
+        if not hasattr(who, "seen"):
+            who.seen = 0
+        return who.run(self._context(who) + text)
+
+    @property
+    def last_steps(self):
+        return self.used.last_steps if self.used else []
+
+    def cancel(self):
+        return any([c.cancel() for c in (self.fast, self.smart) if c])
+
+    def close(self):
+        for c in (self.fast, self.smart):
+            if c:
+                c.close()
+
+
+def main():
+    single_instance()
+    from bar import Bar
+    from intents import Intents
+    from learned import Learned, is_wrong
+    from tray import Tray
+
+    router = Router()  # starts warming up while the speech model loads
+    rec = Recorder()
+    jobs = queue.Queue()
+    busy = threading.Event()
+    model = {}                      # "r": the speech Recognizer once loaded
+    done_directly = []              # instant/learned commands Claude hasn't heard about yet
+    last_fast = {"text": None}      # the last request done without Claude (for "that's wrong")
+    spec = {}                       # early transcript made while you were still talking
+    quick = Intents() if CFG.get("instant_commands", True) else None
+    memory = Learned(quick or Intents()) if CFG.get("learn_shortcuts", True) else None
+    talk, cancel = CFG["talk_hotkey"], CFG["cancel_hotkey"]
+
+    def on_cancel():
+        if router.cancel():
+            print("Cancelled.")
+            winsound.Beep(400, 200)
+
+    def on_quit():
+        print("Quitting.")
+        router.close()
+        os._exit(0)
+
+    def submit(text):
+        if busy.is_set():
+            bar.call(bar.show_reply, "Still working on the last one. Ctrl+Alt+C stops it.")
+            return
+        busy.set()
+        jobs.put(("text", text, None))
+
+    # ---- listening ------------------------------------------------------------
+    def speculate():
+        """Transcribe what's been said so far while the key is still held
+        (idea from Opensky, MIT). If you've stopped talking by the time you let go,
+        this transcript is used straight away."""
+        while rec.active:
+            time.sleep(0.5)
+            r = model.get("r")
+            audio = rec.snapshot()
+            if not r or len(audio) < RATE * 0.8 or (spec.get("n") or 0) >= len(audio) - RATE * 0.3:
+                continue
+            if r.is_silent(audio[-int(RATE * 0.4):]):
+                try:
+                    spec.update(n=len(audio), raw=r.raw(audio))
+                except Exception:
+                    spec.clear()
+
+    listen = {"auto": False}
+    end_lock = threading.Lock()
+
+    def auto_stop():
+        """Hands-free mode: send as soon as you stop talking."""
+        det = SilenceDetector()
+        t0 = time.time()
+        while rec.active and listen["auto"]:
+            time.sleep(0.05)
+            result = det.update(rec.snapshot(), time.time() - t0)
+            if result == "send":
+                end_listen()
+                return
+            if result == "nothing":
+                end_listen(discard=True)
+                bar.call(bar.set_state, "idle", "Didn't hear anything")
+                return
+
+    def begin_listen(auto=False):
+        if busy.is_set() or rec.active:
+            return False
+        winsound.Beep(880, 80)
+        spec.clear()
+        listen["auto"] = auto
+        rec.start()
+        bar.call(bar.set_state, "listening",
+                 "Listening... (stop talking to send)" if auto else "Listening...")
+        if CFG.get("early_transcription", True):
+            threading.Thread(target=speculate, daemon=True).start()
+        if auto:
+            threading.Thread(target=auto_stop, daemon=True).start()
+        return True
+
+    def end_listen(discard=False):
+        with end_lock:  # the mic button, the hotkey and auto-send can race
+            if not rec.active:
+                return
+            listen["auto"] = False
+            audio = rec.stop()
+        winsound.Beep(660, 80)
+        if discard or len(audio) < RATE * 0.3:
+            if not discard:
+                bar.call(bar.set_state, "idle")
+            return
+        busy.set()
+        early = None
+        r = model.get("r")
+        if r and spec.get("raw") is not None and r.is_silent(audio[spec["n"]:]):
+            early = spec["raw"]  # nothing new was said after the early transcript
+        jobs.put(("audio", audio, early))
+
+    def mic_clicked():
+        """Click to talk; it sends by itself when you stop. Click again to send early."""
+        if rec.active:
+            end_listen()
+        else:
+            begin_listen(auto=CFG.get("auto_send_after_silence", 0.8) is not None)
+
+    def hotkey_loop():
+        """Hold Ctrl+Space and let go to send, or tap it once for hands-free
+        (it sends when you stop talking). Pressing it again sends right away."""
+        while True:
+            keyboard.wait(talk)
+            if rec.active:                 # pressed again while hands-free: send now
+                end_listen()
+                while keyboard.is_pressed(talk):
+                    time.sleep(0.02)
+                continue
+            if not begin_listen():
+                continue
+            t0 = time.time()
+            while keyboard.is_pressed(talk):
+                time.sleep(0.02)
+            if time.time() - t0 < 0.35 and CFG.get("tap_to_talk", True):
+                listen["auto"] = True      # a quick tap: keep listening hands-free
+                bar.call(bar.set_state, "listening", "Listening... (stop talking to send)")
+                threading.Thread(target=auto_stop, daemon=True).start()
+            else:
+                end_listen()
+
+    # ---- doing --------------------------------------------------------------------
+    def handle(text):
+        """Returns (reply, how): instant / learned / claude."""
+        if memory and last_fast["text"] and is_wrong(text):
+            wrong_req = last_fast["text"]
+            memory.forget(wrong_req)
+            last_fast["text"] = None
+            print(f"(forgot the shortcut for {wrong_req!r}; asking Claude)")
+            return router.run(wrong_req, note="(The quick shortcut I ran for this did the wrong "
+                                              "thing; please do it properly.)\n"), "claude"
+        blocked = memory and memory.blocked(text)
+        if memory and not blocked:
+            entry = memory.lookup(text)
+            if entry:
+                return memory.replay(entry), "learned"
+        if quick and not blocked:
+            reply = quick.handle(text)
+            if reply:
+                return reply, "instant"
+        note = ""
+        if done_directly:
+            note = ("(For context: since your last message I already did these directly: "
+                    + "; ".join(done_directly[-5:]) + ".)\n")
+            done_directly.clear()
+        reply = router.run(text, note=note)
+        if memory and memory.learn(text, router.last_steps, reply):
+            print("(learned a shortcut for this request)")
+        return reply, "claude"
+
+    def worker():
+        while True:
+            kind, payload, early = jobs.get()
+            try:
+                text = payload
+                if kind == "audio":
+                    bar.call(bar.set_state, "working", "Transcribing...")
+                    while "r" not in model:
+                        time.sleep(0.1)
+                    t0 = time.time()
+                    text = model["r"].transcribe(payload, raw=early)
+                    print(f"(heard in {time.time() - t0:.2f}s{', early' if early is not None else ''})")
+                    if not text:
+                        bar.call(bar.set_state, "idle", "Didn't catch that")
+                        continue
+                print(time.strftime("\n[%H:%M:%S] ") + f"You: {text}")
+                bar.call(bar.set_state, "working", text)
+                start = time.time()
+                reply, how = handle(text)
+                if how in ("instant", "learned"):
+                    done_directly.append(f"{text!r} -> {reply}")
+                    last_fast["text"] = text
+                else:
+                    last_fast["text"] = None
+                print(f"({how}, {time.time() - start:.2f}s)")
+                bar.call(bar.set_state, "idle")
+                bar.call(bar.show_reply, reply)
+                say(reply)
+            except Exception as e:
+                print(f"error: {e!r}")
+                bar.call(bar.set_state, "idle")
+                bar.call(bar.show_reply, f"Something went wrong: {e}")
+            finally:
+                busy.clear()
+
+    def correct_last():
+        r = model.get("r")
+        if not r or not r.last:
+            bar.show_reply("Nothing to correct yet. Say a command first.")
+            return
+        path, heard = r.last
+
+        def done(meant, run_again):
+            from speech import learn
+            meant = meant.strip()
+            if not meant or meant == heard:
+                return
+            learned = learn(heard, meant)
+            path.with_suffix(".txt").write_text(meant, encoding="utf-8")
+            r.last = (path, meant)
+            print(f"Learned: {heard!r} -> {meant!r} {learned}")
+            note = ("Learned " + ", ".join(learned)) if learned else "Saved the correction."
+            bar.show_reply(note)
+            if run_again:
+                submit(meant)
+
+        bar.ask_correction(heard, done)
+
+    def load_model():
+        from speech import Recognizer
+        model["r"] = Recognizer(CFG)
+        print(f"Speech model ready on the {model['r'].device.upper()}.")
+        print(time.strftime("\n[%Y-%m-%d %H:%M] ") +
+              f"Ready. Hold {talk.upper()} or click the mic to speak.")
+        bar.call(bar.set_state, "idle")
+        winsound.Beep(523, 90); winsound.Beep(784, 120)  # "ready" chime
+
+    bar = Bar(on_submit=submit, on_mic=mic_clicked, on_cancel=on_cancel,
+              on_quit=on_quit, on_correct=correct_last)
+    bar.set_state("working", "Starting up...")
+    def update_loop(manual=False):
+        """Checks GitHub for a newer release; installs it when VoiceBar is idle."""
+        import updater
+        if (HERE / ".git").exists() and not manual:
+            print("Auto-update is off in a git checkout (update it with git pull).")
+            return
+        if not manual:
+            time.sleep(60)
+        while True:
+            try:
+                rel = updater.check()
+                if rel is None and manual:
+                    bar.call(bar.show_reply, f"VoiceBar {updater.app_info()['version']} is up to date.")
+                if rel:
+                    while busy.is_set() or rec.active:    # never interrupt a command
+                        time.sleep(15)
+                    tag = rel["tag_name"]
+                    print(f"Updating to {tag}...")
+                    bar.call(bar.set_state, "working", f"Updating to {tag}...")
+                    version = updater.apply(rel, log=print)
+                    print(f"Updated to {version}. Restarting.")
+                    router.close()
+                    try:
+                        tray.stop()
+                    except Exception:
+                        pass
+                    updater.restart()
+            except Exception as e:  # offline, GitHub rate limit, ...: try again later
+                print(f"Update check failed: {e}")
+                if manual:
+                    bar.call(bar.show_reply, "Couldn't check for updates (are you online?).")
+            if manual:
+                return
+            time.sleep(float(CFG.get("update_check_hours", 4)) * 3600)
+
+    def check_updates_now():
+        threading.Thread(target=update_loop, args=(True,), daemon=True).start()
+
+    tray = Tray(bar, on_correct=correct_last, on_cancel=on_cancel, on_quit=on_quit,
+                on_update=check_updates_now)
+    tray.start()
+    keyboard.add_hotkey(cancel, on_cancel)
+    keyboard.add_hotkey(CFG.get("quit_hotkey", "ctrl+alt+q"), on_quit)
+    keyboard.add_hotkey(CFG.get("toggle_bar_hotkey", "ctrl+alt+b"), lambda: bar.call(bar.toggle))
+    import atexit
+    atexit.register(router.close)
+    if CFG.get("auto_update", True):
+        threading.Thread(target=update_loop, daemon=True).start()
+    for fn in (load_model, worker, hotkey_loop):
+        threading.Thread(target=fn, daemon=True).start()
+    bar.run()
+    on_quit()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)

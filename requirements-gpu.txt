@@ -1,0 +1,3 @@
+# Only for NVIDIA GPUs: lets the speech model run on the graphics card.
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cudnn-cu12==9.29.0.40
