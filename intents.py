@@ -1,13 +1,18 @@
 """Instant commands: simple requests handled on the PC directly, without asking Claude,
-in English, Spanish and Romanian (accents optional).
+in English, Spanish and Romanian (accents, hyphens and Whisper's punctuation optional).
 
 Covered (anything else goes to Claude):
-  open / close / switch to an app or website   "open Spotify", "abre Discord", "închide Chrome"
+  open / close / switch to an app or website   "open Spotify", "ábreme Discord", "deschide-mi Discordul"
   search YouTube or Google                      "search YouTube for lo-fi", "busca gatos en YouTube",
                                                 "caută Fortnite pe YouTube"
   media keys                                    pause / play / next / previous / mute / volume
+                                                ("dă-i skip", "pásala", "turn it up a bit")
   show the desktop, press keys, click a button by its name
 Returns a short reply in the language you spoke, or None.
+
+A wrong instant action is worse than a slower answer from Claude, so the phrasings are
+matched whole (fullmatch) and anything with several steps, a question, a pronoun
+("close this") or a song to look up ("pon algo de Bad Bunny") falls through to Claude.
 """
 import ctypes
 import difflib
@@ -33,97 +38,197 @@ def fold(s):
     return "".join(out)
 
 
-# ---- phrasings, per language (written without accents; input is folded) -------------
-MUSIC_EN = r"(?: the)?(?: music| song| track| video| it| this(?: song| track)?)?"
-APP_SUFFIX = r"(?: (?:on|in|pe|en|din) (?:spotify|youtube(?: music)?|the music app))?"
+# ---- phrasings, per language -------------------------------------------------------
+# Written without accents and with spaces instead of hyphens: the input is folded and
+# "deschide-mi" / "dă-i" / "Steam-ul" arrive as "deschide mi" / "da i" / "Steam ul".
+APPS_MEDIA = r"(?:spotify|youtube(?: music)?|the music app|music app)(?: ?ul)?"
+APP_SUFFIX = rf"(?: (?:on|in|from|pe|de pe|din|la|en|de|del) {APPS_MEDIA})?"   # "skip the song on Spotify"
+APP_OBJ = rf"(?: {APPS_MEDIA})?"                                             # "pause Spotify"
+
+# English
+OBJ_EN = r"(?: (?:the|my|this|that))?(?: (?:music|song|track|video|tune|tunes|playback|audio|it))?"
+N_EN = r"(?: (?:one|song|track|video|tune))?"
+VOL_EN = r"(?:volume|sound|music|audio)"
+BIT_EN = r"(?: (?:a )?(?:bit|little|little bit|tad|notch|touch|lot)| some| more| a bit more| a little more)?"
+# Spanish
+OBJ_ES = r"(?: (?:la|el|esta|este|esa|ese|a la|al))?(?: (?:musica|cancion|video|rola|tema|pista|reproduccion))?"
+N_ES = r"(?:cancion|pista|tema|rola|video|track)"
+VOL_ES = r"(?:volumen|sonido|musica|audio)"
+BIT_ES = r"(?: (?:un poco|un poquito|un poquitin|tantito|un tantito|mas|bastante|a tope|al maximo))?"
+SV_ES = r"(?:busca(?:me|le|r)?|buscas|busque(?:me)?|buscar(?:me)?|googlea)"
+# Romanian
+DA = r"(?:da|de)(?: ?(?:i|l|o))?"          # dă, dă-i, dă-l, dă-o (Whisper often writes "dă" as "de")
+OBJ_RO = (r"(?: (?:la )?(?:muzica|muzicii|melodia|melodie|melodiei|piesa|piesei|cantecul|videoul|"
+          r"videoclipul|redarea))?(?: (?:asta|aia))?")
+N_RO = r"(?:melodia|melodie|piesa|cantecul|cantec|videoul)"
+VOL_RO = r"(?:volumul|sunetul|muzica|boxele)"
+LA_RO = r"(?: la (?:muzica|melodie|volum|boxe))?"
+BIT_RO = r"(?: (?:putin|un pic|nitel|mult|de tot))?"
+SV_RO = r"(?:cauta|cauti|gaseste|gasesti|(?:da|de)(?: ?i)? (?:un )?search)(?: ?mi)?"
+SITE_RO = r"(?P<site>youtube|google)(?: ?ul)?"
 
 L = {
     "en": dict(
-        filler_start=r"yo|hey|hi|hello|ok|okay|so|um|uh|uhm|yeah|please|pls|claude|now|just|"
-                     r"can you|could you|would you|will you|can u|i want you to|i need you to|"
-                     r"i want to|i wanna|go ahead and|let's|lets",
-        filler_end=r"for me|please|pls|now|real quick|right now|thanks|thank you|thx|"
-                   r"for me please|again|as well|too|also",
-        multi=r"\b(?:and|then|after|but)\b",
-        browser=r"(?:open|go to|launch)(?: up)?(?: (?:my|the))? (?:browser|chrome|google chrome|opera(?: gx)?|"
-                r"edge|firefox|brave)(?: and| then|,)? ",
-        pause=r"(?:pause|stop)" + MUSIC_EN,
-        play=r"(?:play|resume|unpause|continue)" + MUSIC_EN,
-        next=r"(?:(?:play |go to )?(?:the )?next(?: one| song| track| video)?|"
-             r"skip(?: (?:this|the|that))?(?: one| song| track| video| ad)?)",
-        prev=r"(?:(?:play |go back to )?(?:the )?(?:previous|last)(?: one| song| track| video)|go back a (?:song|track))",
-        mute=r"(?:mute|unmute)(?: the)?(?: sound| audio| volume| it| music)?",
-        vol_up=r"(?:turn (?:it|the volume|the sound|the music) up|turn up the (?:volume|sound|music)|"
-               r"volume up|(?:make it )?louder)",
-        vol_down=r"(?:turn (?:it|the volume|the sound|the music) down|turn down the (?:volume|sound|music)|"
-                 r"volume down|(?:make it )?(?:quieter|softer))",
-        desktop=r"(?:show(?: me)? the desktop|show desktop|go to the desktop|minimi[sz]e (?:everything|all(?: windows)?))",
-        search_site=[r"(?:search|look up|find)(?: on| in)? (?P<site>youtube|google)(?: for)? (?P<q>.+)",
-                     r"(?:search(?: for)?|look up|find) (?P<q>.+?) (?:on|in) (?P<site>youtube|google)",
-                     r"(?:play|put on) (?P<q>.+?) on (?P<site>youtube)",
-                     r"(?P<site>youtube|google) (?P<q>.+)"],
-        search_web=r"(?:search(?: the web)?(?: for)?|look up) (?P<q>.+)",
-        open=r"(?:open|launch|start|run|load|fire up|bring up|pull up)(?: up)?(?: the)? (?P<name>.+?)(?: app)?",
-        close=r"(?:close|quit|exit|kill)(?: the)? (?P<name>.+?)(?: app| window)?",
-        switch=r"(?:switch|go|change)(?: back)? to(?: the)? (?P<name>.+?)(?: app| window)?",
+        filler_start=["yo", "hey", "hi", "hello", "ok", "okay", "so", "um", "uh", "uhm", "umm", "erm", "yeah",
+                      "alright", "all right", "please", "pls", "claude", "now", "just", "bro", "dude",
+                      "can you", "could you", "would you", "will you", "can u", "could u", "can you please",
+                      "could you please", "i want you to", "i need you to", "i want to", "i wanna", "i'd like you to",
+                      "go ahead and", "let's", "lets", "quickly", "real quick", "hey claude", "you can"],
+        filler_end=["for me", "please", "pls", "plz", "now", "real quick", "quick", "quickly", "right now",
+                    "thanks", "thank you", "thx", "for me please", "again", "as well", "too", "also", "bro",
+                    "dude", "man", "mate", "buddy", "if you can", "will you", "would you", "ok", "okay",
+                    "a bit", "a little", "a little bit", "a tad", "some"],
+        anywhere=r"\b(?:please|pls|plz)\b",
+        multi=r"\b(?:and|then|after|afterwards|but)\b",
+        browser=r"(?:open|go to|launch|start|pull up|bring up)(?: up)?(?: (?:my|the|a))? (?:browser|web browser|chrome|"
+                r"google chrome|opera(?: gx)?|edge|firefox|brave)(?: and(?: then)?| then)? ",
+        pause=r"(?:pause|stop|freeze)" + OBJ_EN,
+        play=r"(?:play|resume|unpause|continue|keep playing|start (?:the )?(?:music|song|playback))(?: playing)?" + OBJ_EN,
+        next=(r"(?:(?:play |go to |skip to |jump to |go |move to |switch to )?(?:the )?next" + N_EN +
+              r"|skip(?: (?:this|the|that|current|it))?" + N_EN + r"(?: (?:to )?(?:the )?next" + N_EN + r")?"
+              r"|(?:play |put on )?(?:another|a different) (?:song|track|one)|change (?:the |this )?(?:song|track))"),
+        prev=(r"(?:(?:play |go back to |go to |back to |skip back to )?(?:the )?(?:previous|last|prior) (?:one|song|track|video|tune)"
+              r"|previous(?: song| track)?|go back (?:a|one) (?:song|track)|(?:play |replay )?the (?:song|track) before)"),
+        mute=(r"(?:(?:mute|unmute|silence)(?: (?:the|my))?(?: (?:sound|audio|volume|it|music|computer|pc|speakers))?"
+              r"|turn (?:off|on) the (?:sound|audio)|turn the (?:sound|audio) (?:off|on))"),
+        vol_up=(rf"(?:(?:turn|crank|pump|bring|put)(?: (?:it|this|that|the {VOL_EN}))? up(?: the {VOL_EN})?"
+                rf"|(?:raise|increase|boost|up)(?: the)? {VOL_EN}|{VOL_EN} up"
+                rf"|(?:make it |make the {VOL_EN} |a (?:bit|little) |even |way )?louder)" + BIT_EN),
+        vol_down=(rf"(?:(?:turn|bring|put)(?: (?:it|this|that|the {VOL_EN}))? down(?: the {VOL_EN})?"
+                  rf"|(?:lower|decrease|reduce|drop)(?: the)? {VOL_EN}|{VOL_EN} down"
+                  rf"|(?:make it |make the {VOL_EN} |a (?:bit|little) |even )?(?:quieter|softer))" + BIT_EN),
+        desktop=r"(?:show(?: me)? the desktop|show desktop|go to the desktop|go to desktop|minimi[sz]e (?:everything|all(?: windows)?))",
+        search_site=[r"(?:search|look up|look|find)(?: on| in)? (?P<site>youtube|google)(?: for)? (?P<q>.+)",
+                     r"(?:search(?: for)?|look up|look for|find) (?P<q>.+?) (?:on|in) (?P<site>youtube|google)",
+                     r"(?:play|put on|pull up|show me) (?P<q>.+?) on (?P<site>youtube)",
+                     r"(?P<site>youtube|google) (?:search )?(?:for )?(?P<q>.+)"],
+        search_web=r"(?:search(?: the web| the internet| online)?(?: for)?|look up|google) (?P<q>.+)",
+        open=(r"(?:open|launch|start|run|load|fire up|boot up|bring up|pull up|start up|open up)(?: up)?(?: the)?"
+              r" (?P<name>.+?)(?: app)?"),
+        close=r"(?:close|quit|exit|kill)(?: (?:the|my))? (?P<name>.+?)(?: app| window| program)?",
+        switch=r"(?:switch|go|change|jump|flip|swap)(?: back)? (?:over )?to(?: the| my)? (?P<name>.+?)(?: app| window)?",
         press=r"(?:press|hit|push|type)(?: the)? (?P<k>.+?)(?: key| button)?",
         click=r"(?:click|press|tap|hit|select|choose|pick)(?: on)?(?: the)? (?P<name>.+?)"
               r"(?: button| link| tab| option| menu| item)?",
     ),
     "es": dict(
-        filler_start=r"oye|oiga|hey|hola|eh|em|este|bueno|vale|venga|ok|okay|claude|ahora|ya|"
-                     r"por favor|porfa|puedes|podrias|me puedes|me podrias|quiero que|necesito que|"
-                     r"quiero|necesito|ayudame a|vamos a",
-        filler_end=r"por favor|porfa|ahora|ahora mismo|gracias|para mi|ya|tambien|otra vez|de nuevo",
+        filler_start=["oye", "oiga", "oigan", "hey", "hola", "eh", "em", "este", "bueno", "vale", "venga", "ok",
+                      "okay", "claude", "ahora", "ya", "a ver", "mira", "che", "wey", "guey", "bro", "tio",
+                      "hermano", "mano", "parce", "amigo", "amiga", "por favor", "porfa", "porfavor", "porfis",
+                      "puedes", "podes", "puede", "podrias", "podria", "pudieras", "me puedes", "me podes",
+                      "me puede", "me podrias", "me podria", "me haces el favor de", "hazme el favor de",
+                      "haz el favor de", "quiero que", "necesito que", "quiero", "necesito", "ayudame a",
+                      "vamos a", "me", "andale", "orale", "tu", "vos", "usted", "se puede", "oye claude"],
+        filler_end=["por favor", "porfa", "porfavor", "porfis", "por fa", "plis", "please", "ahora",
+                    "ahora mismo", "ya", "gracias", "muchas gracias", "para mi", "tambien", "otra vez", "de nuevo",
+                    "rapido", "rapidito", "tio", "wey", "guey", "bro", "hermano", "mano", "amigo", "parce",
+                    "si puedes", "si no es molestia", "cuando puedas", "un poco", "un poquito", "un poquitin",
+                    "tantito", "un tantito"],
+        anywhere=r"\b(?:por favor|porfa(?:vor)?|porfis|por fa|plis)\b",
         multi=r"\b(?:y|luego|despues|pero|entonces)\b",
-        browser=r"(?:abre|abrir|abreme|ve a|entra a|entra en)(?: el| mi)? (?:navegador|chrome|google chrome|"
-                r"opera(?: gx)?|edge|firefox|brave)(?: y|,)? ",
-        pause=r"(?:pausa|pausar|pon pausa|para|parar|deten|detener|stop)(?: la| el)?(?: musica| cancion| video)?",
-        play=r"(?:reproduce|reproducir|reanuda|continua|sigue|dale play|play|pon(?: la)? musica)(?: la| el)?(?: musica| cancion| video)?",
-        next=r"(?:(?:pon |poner |pasa a |pasar a |ve a )?(?:la )?siguiente(?: cancion| pista| video)?|pasa(?:r)?(?: la| esta)?(?: cancion)?|"
-             r"salta(?:r)?(?: la| esta)?(?: cancion)?|cambia(?: de| la)? cancion|otra cancion|skip)",
-        prev=r"(?:(?:pon |vuelve a )?(?:la )?(?:cancion |pista )?anterior(?: cancion| pista)?)",
-        mute=r"(?:silencia(?:lo|r)?|silencio|mute|quita el sonido|activa el sonido|pon el sonido)",
-        vol_up=r"(?:(?:sube|subir)(?:le)?(?: el)?(?: volumen| sonido| musica)?|subelo|mas alto|mas volumen)",
-        vol_down=r"(?:(?:baja|bajar)(?:le)?(?: el)?(?: volumen| sonido| musica)?|bajalo|mas bajo|menos volumen)",
-        desktop=r"(?:(?:muestra(?:me)?|ensena(?:me)?|ve a|ir a)(?: el)? escritorio|minimiza todo(?: las ventanas)?)",
-        search_site=[r"busca(?:r|me)? (?P<q>.+?) en (?P<site>youtube|google)",
-                     r"busca(?:r|me)? en (?P<site>youtube|google)(?: a)? (?P<q>.+)",
-                     r"pon (?P<q>.+?) en (?P<site>youtube)"],
-        search_web=r"(?:busca(?:r|me)?|googlea) (?P<q>.+)",
-        open=r"(?:abre(?:me)?|abrir|inicia|iniciar|lanza|ejecuta|arranca|pon|entra a|entra en)(?: el| la)?(?: aplicacion| app)? (?P<name>.+)",
-        close=r"(?:cierra(?:me)?|cerrar|sal de|quita)(?: el| la)?(?: aplicacion| app| ventana(?: de)?)? (?P<name>.+)",
-        switch=r"(?:cambia|cambiar|ve|ir|vuelve|volver|pasa|pasar)(?: a| al)(?: la| el)?(?: ventana de)? (?P<name>.+)",
-        press=r"(?:presiona|pulsa|aprieta|dale a|teclea)(?: la tecla| el boton)? (?P<k>.+)",
-        click=r"(?:haz (?:clic|click) en|(?:clic|click) en|dale (?:clic|click) a|pulsa(?: en)?|selecciona|elige)"
-              r"(?: el| la)?(?: boton| enlace| pestana| opcion)? (?P<name>.+)",
+        browser=r"(?:abre|abri|abra|abreme|abrime|abrir|abres|ve a|entra a|entra en|vete a)(?: el| mi| un)? "
+                r"(?:navegador|chrome|google chrome|opera(?: gx)?|edge|firefox|brave)(?: y(?: luego)?)? ",
+        pause=(r"(?:(?:pon|ponle|ponla|ponlo|pone|ponele|ponga|pongale|pones|dale)(?: (?:la|el|a la|al))?"
+               r"(?: (?:musica|cancion|video|rola|tema))? (?:en )?pausa|pausa(?:r|la|lo|le)?|pause(?:la|lo)?"
+               r"|pausea(?:la|lo|r)?|para(?:la|lo|le|r)?|pare|detente|deten(?:la|lo|er)?|detene|stop)" + OBJ_ES),
+        play=(r"(?:(?:dale|ponle|pon|dele|pongale|ponele)(?: (?:al|el))? play|play|reproduce(?:la|lo)?|reproducir"
+              r"|reanuda(?:la|lo|r)?|reanude|continua|continuar|sigue|segui|despausa(?:la|lo|r)?"
+              r"|(?:quita|saca)(?:le)? (?:la )?pausa|pon (?:algo de )?musica)" + OBJ_ES),
+        next=(rf"(?:(?:pon(?:me|le)? |pone(?:me)? |pones |pasa(?:me|te)? (?:a )?|pasar a |ve a |vete a |salta(?:te)? a "
+              rf"|cambia a |dale (?:a )?|vamos a |a )?(?:la |el )?siguiente(?: {N_ES})?"
+              rf"|(?:pasa|pasala|pasale|pasalo|pasar|pasame|pasas|salta|saltala|saltalo|saltate|saltar|saltea"
+              rf"|saltealo|skipea|skipeala|skipealo)(?: (?:la|esta|este|el|esa|ese))?(?: {N_ES})?"
+              rf"|(?:cambia(?:la|lo|me)?|cambiar|cambias|quita(?:la|lo|me)?) (?:de |la |el |esta |este |esa |ese )?{N_ES}"
+              rf"|cambiala|(?:pon(?:me)? |pone )?otra(?: {N_ES})?|(?:dale |pon |dale a )?(?:skip|next))"),
+        prev=(rf"(?:(?:pon(?:me|le)? |pone(?:me)? |regresa(?:me)? a |regresar a |vuelve a |volve a |volver a |ve a "
+              rf"|pasa a |dale a |devuelve(?:te)? a |vamos a )?(?:la |el )?(?:{N_ES} )?(?:anterior|de antes|pasada|previa)"
+              rf"(?: {N_ES})?|(?:regresa|vuelve|volve|devuelve)(?: a)?(?: la| el)? {N_ES} (?:anterior|de antes|pasada)"
+              rf"|(?:pon(?:me)? |vuelve a poner |repite )?la que (?:sono|estaba) antes)"),
+        mute=(r"(?:silencia(?:lo|la|r|le)?|silencio|mutea(?:lo|la|r|le)?|mute|desmutea(?:lo|r)?"
+              r"|quita(?:le)?(?: el)? (?:sonido|audio|volumen)|activa(?:le)? el (?:sonido|audio)"
+              r"|pon(?:le)? (?:el )?(?:sonido|mute|silencio)|pon en silencio)"),
+        vol_up=(rf"(?:(?:sube|subi|suba|subes|subir|subile|subele|subale|subelo|aumenta|aumentale|aumente|aumentar)"
+                rf"(?: (?:un poco|un poquito))?(?: (?:el|la|al|a la|del))?(?: {VOL_ES})?"
+                rf"|(?:pon(?:lo|la|le|me)? |pone(?:lo|le)? |dale |ponga(?:lo|le)? )?(?:un poco )?(?:mas (?:alto|fuerte)|mas volumen))"
+                + BIT_ES),
+        vol_down=(rf"(?:(?:baja|baje|bajas|bajar|bajale|bajele|bajalo|bajali|disminuye|disminuyele|reduce|reducele)"
+                  rf"(?: (?:un poco|un poquito))?(?: (?:el|la|al|a la|del))?(?: {VOL_ES})?"
+                  rf"|(?:pon(?:lo|la|le|me)? |pone(?:lo|le)? |dale |ponga(?:lo|le)? )?(?:un poco )?"
+                  rf"(?:mas (?:bajo|bajito|suave|despacio)|menos volumen|bajito))" + BIT_ES),
+        desktop=r"(?:(?:muestra(?:me)?|ensena(?:me)?|ve a|ir a|vete a|llevame a)(?: el| al)? escritorio|minimiza(?:lo)? todo(?: las ventanas)?)",
+        search_site=[rf"{SV_ES} (?P<q>.+?) en (?P<site>youtube|google)",
+                     rf"{SV_ES} en (?P<site>youtube|google)(?: a| por)? (?P<q>.+)",
+                     r"(?:pon(?:me)?|pone(?:me)?|ponga) (?P<q>.+?) en (?P<site>youtube)",
+                     r"(?:pon(?:me)?|pone(?:me)?) en (?P<site>youtube) (?P<q>.+)"],
+        search_web=rf"{SV_ES}(?: en (?:internet|la web|google))? (?P<q>.+)",
+        open=(r"(?:abre(?:me|lo|la)?|abri(?:me|lo)?|abra(?:me)?|abres|abris|abrir(?:me)?|inicia(?:me)?|inicie|iniciar"
+              r"|lanza|ejecuta|arranca(?:me)?|arrancar|pon(?:me)?|prende(?:me)?|entra a|entra en|entrame a|metete a"
+              r"|metete en)(?: el| la| mi)?(?: (?:aplicacion|app|programa|juego)(?: de)?)? (?P<name>.+)"),
+        close=(r"(?:cierra(?:me|lo|la)?|cierre(?:me)?|cierras|cerra(?:me)?|cerrar(?:me)?|sal de|salte de|salir de|mata)"
+               r"(?: el| la| mi)?(?: (?:aplicacion|app|programa|ventana)(?: de)?)? (?P<name>.+)"),
+        switch=(r"(?:cambia(?:te|me)?|cambiar|ve|vete|ir|vuelve|volve|volver|regresa|pasa(?:me|te)?|pasar|llevame)"
+                r"(?: a| al)(?: la| el| mi)?(?: (?:ventana|aplicacion|app) de)? (?P<name>.+)"),
+        press=r"(?:presiona|pulsa|aprieta|dale a|dale|teclea|toca)(?: la tecla| el boton)? (?P<k>.+)",
+        click=(r"(?:haz (?:clic|click) en|(?:clic|click) en|dale (?:clic|click) a|pulsa(?: en)?|selecciona|elige"
+               r"|pincha en|clica en|clickea)(?: el| la)?(?: boton| enlace| pestana| opcion)? (?P<name>.+)"),
     ),
     "ro": dict(
-        filler_start=r"hei|hey|salut|buna|deci|bine|hai|ia|auzi|ba|bai|ok|okay|claude|acum|"
-                     r"te rog(?: frumos)?|poti sa|poti|ai putea sa|vreau sa|as vrea sa|as vrea|vreau|"
-                     r"ma ajuti sa|fii bun si",
-        filler_end=r"te rog(?: frumos)?|acum|mersi|multumesc|pentru mine|si asta|si pe asta|din nou|iar|imediat",
+        filler_start=["hei", "hey", "salut", "buna", "deci", "bine", "bun", "hai da", "hai de", "hai ca", "hai",
+                      "ia", "auzi", "ba", "bai", "ma", "frate", "boss", "sefu", "bro", "pai", "uite", "ok", "okay",
+                      "asa", "claude", "acum", "te rog", "te rog frumos", "poti sa", "poti", "poti te rog sa",
+                      "ai putea sa", "ai putea", "vrei sa", "vreau sa", "as vrea sa", "as vrea", "vreau",
+                      "ma ajuti sa", "ma ajuti", "fii bun si", "imi poti", "imi", "mi", "hei claude"],
+        filler_end=["te rog", "te rog frumos", "va rog", "acum", "mersi", "multumesc", "pentru mine", "si asta",
+                    "si pe asta", "din nou", "iar", "imediat", "frate", "boss", "sefu", "bro", "ma", "ba", "bai",
+                    "putin", "un pic", "nitel", "repede", "rapid", "daca poti", "daca se poate", "odata", "o data"],
+        anywhere=r"\b(?:te rog(?: frumos)?|va rog(?: frumos)?|si mie|si pentru mine)\b",
         multi=r"\b(?:si|apoi|dupa aceea|dupa|dar|pe urma)\b",
-        browser=r"(?:deschide(?:-mi|mi)?|intra pe|intra in|du-te pe)(?: un| in)? (?:browser(?:ul)?|chrome|google chrome|"
-                r"opera(?: gx)?|edge|firefox|brave)(?: si|,)? ",
-        pause=r"(?:pauza|(?:pune|pui|da|de|dai) pauza|opreste|opresti|stop)(?: muzica| melodia| cantecul| piesa| videoul)?",
-        play=r"(?:porneste|pornesti|reia|continua|play|(?:da|de|dai) play|reda|pune|pui)(?: muzica| melodia| piesa| videoul)?",
-        next=r"(?:(?:da |de |dai |treci la |treci |pune |pui )?(?:la )?urmatoarea(?: melodie| piesa)?|(?:da |de |dai )?skip(?: la (?:melodia|piesa)(?: asta)?)?|(?:da |de |dai )?next|"
-             r"sari peste(?: melodie| piesa| asta)?|schimba (?:melodia|piesa)|alta (?:melodie|piesa)|da mai departe)",
-        prev=r"(?:(?:da |treci la |pune )?(?:melodia |piesa )?(?:anterioara|precedenta|de dinainte)|da inapoi(?: la melodie)?)",
-        mute=r"(?:mut|(?:da|de|dai) mute|mute|opreste sunetul|porneste sunetul|da sunetul)",
-        vol_up=r"(?:(?:(?:da(?:-l|l)?|de|dai) )?mai tare|(?:da|de|dai) volumul mai tare|creste volumul|cresti volumul|volumul mai tare|da volumul sus)",
-        vol_down=r"(?:(?:(?:da(?:-l|l)?|de|dai) )?mai incet|(?:da|de|dai) volumul mai incet|scade volumul|scazi volumul|volumul mai incet|da volumul jos)",
-        desktop=r"(?:(?:arata(?:-mi)?|du-te la|mergi la) desktop(?:ul)?|minimizeaza tot(?:ul)?|minimizeaza toate ferestrele)",
-        search_site=[r"(?:cauta|cauti)(?:-mi)? (?P<q>.+?) pe (?P<site>youtube|google)",
-                     r"(?:cauta|cauti)(?:-mi)? pe (?P<site>youtube|google) (?P<q>.+)",
-                     r"(?:pune|pui) (?P<q>.+?) pe (?P<site>youtube)"],
-        search_web=r"(?:cauta|cauti)(?:-mi)?(?: pe net| pe internet)? (?P<q>.+)",
-        open=r"(?:deschide(?:-mi|mi)?|deschizi|porneste(?:-mi)?|pornesti|lanseaza|lansezi|intra pe|intra in|da drumul la)(?: aplicatia| site-ul)? (?P<name>.+)",
-        close=r"(?:inchide(?:-mi|mi)?|inchizi|iesi din)(?: aplicatia| fereastra)? (?P<name>.+)",
-        switch=r"(?:treci|du-te|mergi|comuta|comuti|schimba|schimbi)(?: inapoi)? (?:la|pe|in)(?: aplicatia| fereastra)? (?P<name>.+)",
-        press=r"apasa(?: pe)?(?: tasta)? (?P<k>.+)",
-        click=r"(?:(?:da|de|dai) (?:click|clic) pe|(?:click|clic) pe|apasa(?: pe)? butonul|selecteaza|alege)(?: butonul)? (?P<name>.+)",
+        browser=(r"(?:deschide(?: ?mi)?|deschizi|porneste(?: ?mi)?|intra pe|intra in|du te pe|du te in|mergi pe)"
+                 r"(?: un| in)? (?:browser(?: ?ul)?|chrome(?: ?ul)?|google chrome|opera(?: gx)?|edge(?: ?ul)?"
+                 r"|firefox(?: ?ul)?|brave(?: ?ul)?)(?: si)? "),
+        pause=(rf"(?:(?:(?:pune|pui|baga)(?: ?(?:i|o|mi))?|{DA})(?: (?:pe|in|la))? pauza|fa pauza|pauza"
+               rf"|opreste(?: ?(?:o|l|mi))?|opresti|stop|{DA} stop)" + OBJ_RO),
+        play=(rf"(?:(?:{DA}|pune(?: ?i)?|baga(?: ?i)?) play|play|porneste(?: ?o)?|pornesti|reia|reiei|continua|reda"
+              rf"|pune(?: ?o)?|pui|{DA} drumul(?: la)? (?:muzica|muzicii|melodie|melodiei|piesa|piesei))" + OBJ_RO),
+        next=(rf"(?:(?:{DA} |pune(?: ?mi)? |pui |treci(?: la)? |sari la |du te la |mergi la |da mi )?(?:la )?"
+              rf"(?:urmatoarea|urmatorul)(?: (?:melodie|piesa|cantec|video))?"
+              rf"|(?:melodia|piesa) urmatoare|cantecul urmator"
+              rf"|(?:(?:{DA}|pune|baga|fa)(?: ?i)? )?(?:skip|next|schip|scip)(?: (?:la|pe) {N_RO}(?: (?:asta|aia|curenta))?)?"
+              rf"|sari peste(?: {N_RO})?(?: (?:asta|aia))?"
+              rf"|(?:schimba|schimbi)(?: ?(?:mi|o))? {N_RO}(?: (?:asta|aia))?|(?:schimba|schimbi) ?o"
+              rf"|(?:schimba|schimbi)(?: ?mi)? spotify(?: ?ul)?"     # "poți să-mi schimbi Spotify" = change the song
+              rf"|(?:pune(?: ?mi)? |{DA}(?: ?mi)? |baga(?: ?mi)? )?(?:alta|alt|o alta) (?:melodie|piesa|cantec)"
+              rf"|{DA} (?:mai )?departe|treci mai departe|{DA} inainte)"),
+        prev=(rf"(?:(?:{DA} |pune(?: ?mi)? |treci(?: inapoi)? la |inapoi la |intoarce te la |revino la "
+              rf"|{DA} inapoi la |du te la |mergi la )?(?:(?:melodia|piesa|cantecul) )?"
+              rf"(?:anterioara|precedenta|de dinainte|de inainte|dinainte|trecuta|de mai inainte|din urma)"
+              rf"|{DA} (?:inapoi|back|previous)(?: la {N_RO}(?: (?:anterioara|precedenta|de dinainte))?)?|previous)"),
+        mute=(rf"(?:(?:(?:{DA}|pune|baga)(?: ?i)? )?(?:mute|pe mut|unmute)|mut|taie(?: ?i)? sunetul"
+              rf"|opreste(?: ?i)? sunetul|porneste sunetul|{DA} sunetul(?: inapoi)?|fa liniste)"),
+        vol_up=(rf"(?:(?:(?:{DA}|fa|pune)(?: ?(?:i|l|o))? )?(?:putin |un pic )?mai tare"
+                rf"|(?:{DA}|fa|pune)(?: ?i)? {VOL_RO} (?:mai )?(?:tare|sus)"
+                rf"|(?:creste|cresti|mareste|maresti|ridica|ridici|urca|urci)(?: {VOL_RO}| ?l| ?o)"
+                rf"|{VOL_RO} (?:mai )?(?:tare|sus)|{DA} tare|mai tare {VOL_RO})" + LA_RO + BIT_RO),
+        vol_down=(rf"(?:(?:(?:{DA}|fa|pune)(?: ?(?:i|l|o))? )?(?:putin |un pic )?mai (?:incet|jos)"
+                  rf"|(?:{DA}|fa|pune)(?: ?i)? {VOL_RO} (?:mai )?(?:incet|jos)"
+                  rf"|(?:scade|scazi|micsoreaza|micsorezi|coboara|cobori|reduce|reduci)(?: {VOL_RO}| ?l| ?o)"
+                  rf"|{VOL_RO} (?:mai )?(?:incet|jos)|{DA} incet|mai incet {VOL_RO})" + LA_RO + BIT_RO),
+        desktop=(r"(?:(?:arata(?: ?mi)?|du te la|du ma la|mergi la|treci la|du te pe) desktop(?: ?ul)?"
+                 r"|minimizeaza(?: ?le)? (?:tot(?:ul)?|toate(?: ferestrele)?))"),
+        search_site=[rf"{SV_RO} (?P<q>.+?) pe {SITE_RO}",
+                     rf"{SV_RO} pe {SITE_RO}(?: dupa)? (?P<q>.+)",
+                     r"(?:pune|pui|baga)(?: ?mi)? (?P<q>.+?) pe (?P<site>youtube)(?: ?ul)?",
+                     r"(?:pune|pui|baga)(?: ?mi)? pe (?P<site>youtube)(?: ?ul)? (?P<q>.+)"],
+        search_web=rf"{SV_RO}(?: pe (?:net|internet|google))? (?P<q>.+)",
+        open=(rf"(?:deschide(?: ?(?:mi|l|o))?|deschizi|deschid|porneste(?: ?mi)?|pornesti|lanseaza|lansezi|intra pe"
+              rf"|intra in|intri pe|{DA}(?: ?mi)? drumul la)(?: (?:aplicatia|site ul|siteul|jocul|programul))? (?P<name>.+)"),
+        close=(r"(?:inchide(?: ?(?:mi|l|o))?|inchizi|inchid|iesi din|iese din|omoara)"
+               r"(?: (?:aplicatia|fereastra|programul|jocul))? (?P<name>.+)"),
+        switch=(r"(?:treci|du te|du ma|mergi|comuta|comuti|schimba|schimbi|intoarce te|intoarce ma|revino)"
+                r"(?: inapoi)? (?:la|pe|in)(?: (?:aplicatia|fereastra))? (?P<name>.+)"),
+        press=rf"(?:apasa|apesi|{DA})(?: pe)?(?: tasta| butonul)? (?P<k>.+)",
+        click=(rf"(?:{DA} (?:click|clic) pe|(?:click|clic) pe|apasa(?: pe)? butonul|apasa pe|selecteaza|alege)"
+               r"(?: butonul)? (?P<name>.+)"),
     ),
 }
 
@@ -158,6 +263,8 @@ SITES = {
     "whatsapp web": "https://web.whatsapp.com", "emag": "https://www.emag.ro",
     "olx": "https://www.olx.ro",
 }
+BROWSER_WORDS = {"browser", "web browser", "the browser", "internet", "the internet", "navegador",
+                 "el navegador", "internetul", "browserul"}   # "open my browser": the default browser
 BUILTIN = {  # Windows apps that have no Start-menu shortcut file
     "notepad": "notepad.exe", "bloc de notas": "notepad.exe", "calculator": "calc.exe",
     "calculadora": "calc.exe", "calculatorul": "calc.exe", "paint": "mspaint.exe",
@@ -169,10 +276,76 @@ BUILTIN = {  # Windows apps that have no Start-menu shortcut file
     "powershell": "powershell.exe", "snipping tool": "ms-screenclip:", "camera": "microsoft.windows.camera:",
 }
 ARTICLES = r"\b(?:the|app|application|program|el|la|los|las|aplicacion|programa|aplicatia|programul)\b"
+# Names Whisper garbles, mostly in Romanian/Spanish ("Stim-ul" = Steam-ul)
+NAME_ALIASES = {"spotifai": "Spotify", "spotifay": "Spotify", "spotifi": "Spotify", "stim": "Steam",
+                "discor": "Discord", "iutub": "YouTube", "yutub": "YouTube", "youtub": "YouTube",
+                "crom": "Chrome", "gugal": "Google"}
+# Pronouns and vague words: "close this", "cierra la ventana", "închide asta" go to Claude
+VAGUE = {"it", "this", "that", "them", "this one", "that one", "everything", "all", "all of them",
+         "window", "this window", "that window", "tab", "this tab", "app", "program", "application",
+         "esto", "eso", "esta", "este", "esa", "ese", "todo", "todos", "ventana", "esta ventana",
+         "pestana", "esta pestana", "aplicacion", "programa", "lo", "la",
+         "asta", "aia", "ala", "aceasta", "acesta", "tot", "totul", "toate", "fereastra", "fereastra asta",
+         "fereastra aia", "tabul", "tab ul", "aplicatia", "aplicatia asta", "programul", "o", "l"}
+NOT_CLOSABLE = {"computer", "the computer", "pc", "laptop", "calculatorul", "ordenador", "computadora",
+                "el ordenador", "sistemul", "windows", "system"}
+NO_QUERY = re.compile(r"(?:(?:for|on|in|the|pe|la|dupa|en|el|por|a|de|youtube|google|ul)\b ?)*")  # "search YouTube for" + pause
+PERSONAL = re.compile(r"\b(?:my|mine|mis|mi|meu|mea|mei|mele|nostru|noastra)\b")
+
+
+def _alts(words):
+    """'a|b|c', longest first, so "te rog frumos" wins over "te rog"."""
+    return "|".join(sorted(words, key=len, reverse=True))
+
+
+def _compile(spec):
+    c = {k: re.compile(v) for k, v in spec.items()
+         if isinstance(v, str) and k not in ("anywhere", "multi", "browser")}
+    c["start"] = re.compile(rf"^(?:(?:{_alts(spec['filler_start'])})\b[\s,!.]*)+")
+    c["end"] = re.compile(rf"(?:[\s,]+(?:{_alts(spec['filler_end'])}))+$")
+    c["anywhere"] = re.compile(spec["anywhere"])
+    c["multi"] = re.compile(spec["multi"])
+    c["browser"] = re.compile(spec["browser"])
+    c["search_site"] = [re.compile(p) for p in spec["search_site"]]
+    return c
+
+
+_C = {lang: _compile(spec) for lang, spec in L.items()}
+_APP_SUFFIX = re.compile(APP_SUFFIX + "$")
+_APP_OBJ = re.compile(APP_OBJ + "$")
+_SITE_FIRST = re.compile(r"(spotify|youtube(?: music)?) ")
+_LEAD = re.compile(r"(?:the|my|your|el|la|lo|los|las|mi|mis|tu|pe|un|una|a|an) ")
+_TAIL_RO = re.compile(r"(?<=[a-z0-9])(?: ?ului| ?ul| ?u)$")     # Romanian article: Discordul, Steam-ul
+_SPACES = re.compile(r"\s+")
 
 
 def _norm(s):
     return re.sub(r"[^a-z0-9 ]", "", fold(s)).strip()
+
+
+def _clean(text):
+    """Whisper's punctuation and hyphens out: "Băi, poți să-mi pornești Steam-ul?" ->
+    "Băi poți să mi pornești Steam ul"."""
+    t = re.sub(r"[¿¡\"“”«»]", " ", text)
+    t = re.sub(r"[-‐–—_]", " ", t)
+    t = re.sub(r"[,;:!?…]+|\.+(?=\s|$)", " ", t)
+    t = re.sub(r"(?i)\b(?:you tube|iu tub|you tub)\b", "YouTube", t)
+    t = re.sub(r"(?i)\bspotif(?:ai|ay|i)\b", "Spotify", t)
+    return _SPACES.sub(" ", t).strip()
+
+
+def _drop(text, rx):
+    """Remove what rx finds in the folded text from the original text (fold is 1:1)."""
+    low = fold(text)
+    spans = [m.span() for m in rx.finditer(low)]
+    if not spans:
+        return text
+    out, i = [], 0
+    for a, b in spans:
+        out.append(text[i:a])
+        i = b
+    out.append(text[i:])
+    return _SPACES.sub(" ", "".join(out)).strip()
 
 
 def _shortcuts():
@@ -191,17 +364,50 @@ def _shortcuts():
 
 
 def _strip(text, lang):
-    """Drop greetings and politeness at the start and end ("yo can you ... for me")."""
-    spec = L[lang]
-    text = re.sub(r"[¿¡]", "", text).strip().strip(".!?, ")
-    start = re.compile(rf"^(?:(?:{spec['filler_start']})\b[\s,!.]*)+")
-    end = re.compile(rf"(?:[\s,]+(?:{spec['filler_end']}))+$")
+    """Drop greetings and politeness at the start and end ("yo can you ... for me"),
+    plus Whisper's punctuation and politeness anywhere ("te rog", "por favor")."""
+    c = _C[lang]
+    text = _drop(_clean(text), c["anywhere"])
     low = fold(text)
-    m = start.match(low)
+    m = c["start"].match(low)
     i = m.end() if m else 0
-    m = end.search(low, i)
+    m = c["end"].search(low, i)
     j = m.start() if m else len(low)
-    return text[i:j].strip(" ,.!?¿¡")
+    return text[i:j].strip(" ,.!?")
+
+
+def _variants(name):
+    """Spoken app name -> names to try: as said, without "the/my/el/la", without the
+    Romanian article ("Discordul", "Steam-ul" -> "Discord", "Steam"), known mishearings."""
+    out = []
+
+    def add(s):
+        s = s.strip(" .,'\"")
+        if s and s not in out:
+            out.append(s)
+
+    add(name)
+    for n in list(out):
+        m = _LEAD.match(fold(n))
+        if m:
+            add(n[m.end():])
+    for n in list(out):
+        m = _TAIL_RO.search(fold(n))
+        if m:
+            add(n[:m.start()])
+    for n in list(out):
+        alias = NAME_ALIASES.get(_norm(n))
+        if alias:
+            add(alias)
+    return out
+
+
+def _vague(name, closing=False):
+    n = _norm(name)
+    m = _LEAD.match(n + " ")
+    rest = n[m.end():] if m and m.end() <= len(n) else n
+    return (not n or n in VAGUE or rest in VAGUE
+            or (closing and (n in NOT_CLOSABLE or rest in NOT_CLOSABLE)))
 
 
 class Intents:
@@ -233,20 +439,38 @@ class Intents:
 
     def _open(self, name):
         """Open an app or website by its spoken name. Returns the name shown, or None."""
-        target = self.find_app(name)
-        if target:
-            os.startfile(target)
-            return Path(target).stem if os.sep in target else name
-        site = SITES.get(_norm(re.sub(r"\b(?:website|site|site-ul|sitio|pagina)\b", "", fold(name))))
-        if site:
-            webbrowser.open(site)
-            return name
+        if _vague(name):
+            return None
+        variants = _variants(name)
+        for v in variants:
+            target = self.find_app(v)
+            if target:
+                os.startfile(target)
+                return Path(target).stem if os.sep in target else v
+        for v in variants:
+            n = _norm(re.sub(r"\b(?:website|site|siteul|site ul|sitio|pagina|web)\b", "", fold(v)))
+            if n in SITES:
+                webbrowser.open(SITES[n])
+                return v
+            if n in BROWSER_WORDS:
+                webbrowser.open("https://www.google.com")
+                return v
+        return None
+
+    def _focus(self, name):
+        """Bring an open window to the front; returns the name that matched, or None."""
+        if _vague(name):
+            return None
+        for v in _variants(name):
+            if focus_window(v):
+                return v
         return None
 
     # -- main entry -------------------------------------------------------------------
     def handle(self, text, lang="en"):
         """Try the spoken language's phrasings first, then the others (people mix:
-        "dă skip", "pon play"). The reply is in the spoken language."""
+        "dă skip", "pon play", and the language guess can be wrong). The reply is in
+        the spoken language."""
         lang = lang if lang in L else "en"
         for try_lang in [lang] + [x for x in L if x != lang]:
             reply = self._handle(text, try_lang, lang)
@@ -256,86 +480,95 @@ class Intents:
 
     def _handle(self, text, ln, reply_lang):
         say = lambda key, **kw: REPLIES[key][reply_lang].format(**kw)
-        spec = L[ln]
+        c = _C[ln]
         t = _strip(text, ln)
         low = fold(t)
         # "open my browser and search YouTube for X" is just a search
-        m = re.match(spec["browser"], low)
+        m = c["browser"].match(low)
         if m and m.end() < len(low):
-            t, low = t[m.end():].strip(), low[m.end():].strip()
-            t = _strip(t, ln)
+            t = _strip(t[m.end():], ln)
             low = fold(t)
-        if not low or len(low.split()) > 9 or re.search(spec["multi"], low):
+        if not low or len(low.split()) > 9 or c["multi"].search(low):
             return None  # several steps or too complex: let Claude do it
         site_first = None
-        m = re.match(r"(spotify|youtube(?: music)?)[,.!:]? ", low)   # "Spotify, pause"
-        if m:
+        m = _SITE_FIRST.match(low)   # "Spotify, pause" (the comma is gone by now)
+        if m and m.end() < len(low):
             site_first = m.group(1)
             t, low = t[m.end():].strip(), low[m.end():].strip()
 
-        bare = re.sub(APP_SUFFIX + "$", "", low)  # "skip the song on Spotify"
+        bare = _APP_SUFFIX.sub("", low)        # "skip the song on Spotify"
+        bare_obj = _APP_OBJ.sub("", bare)      # "pause Spotify"
         for key in ("pause", "play", "next", "prev", "mute"):
-            if re.fullmatch(spec[key], bare):
+            if c[key].fullmatch(bare) or (key != "play" and c[key].fullmatch(bare_obj)):
                 keyboard.send(MEDIA_KEYS[key])
                 return say(key)
         for key in ("vol_up", "vol_down"):
-            if re.fullmatch(spec[key], bare):
+            if c[key].fullmatch(bare):
                 for _ in range(5):
                     keyboard.send("volume up" if key == "vol_up" else "volume down")
                 return say(key)
-        if re.fullmatch(spec["desktop"], low):
+        if c["desktop"].fullmatch(low):
             keyboard.send("windows+d")
             return say("desktop")
 
-        for pat in spec["search_site"]:
-            m = re.fullmatch(pat, low)
+        for rx in c["search_site"]:
+            m = rx.fullmatch(low)
             if m:
                 site = m.group("site")
                 q = t[m.start("q"):m.end("q")].strip(" .,\"'")
+                if NO_QUERY.fullmatch(fold(q)):
+                    continue
                 url = ("https://www.youtube.com/results?search_query=" if site == "youtube"
                        else "https://www.google.com/search?q=") + urllib.parse.quote_plus(q)
                 webbrowser.open(url)
                 return say("search", site="YouTube" if site == "youtube" else "Google", q=q)
 
-        m = re.fullmatch(spec["close"], low)
+        m = c["close"].fullmatch(low)
         if m:
             name = t[m.start("name"):m.end("name")]
-            if close_windows(name):
-                return say("close", name=name)
+            if _vague(name, closing=True):
+                return None
+            for v in _variants(name):
+                if close_windows(v):
+                    return say("close", name=v)
             return None
-        m = re.fullmatch(spec["switch"], low)
+        m = c["switch"].fullmatch(low)
         if m:
             name = t[m.start("name"):m.end("name")]
-            if focus_window(name):
-                return say("switch", name=name)
+            shown = self._focus(name)
+            if shown:
+                return say("switch", name=shown)
             shown = self._open(name)        # not open yet: open it
             return say("open", name=shown) if shown else None
-        m = re.fullmatch(spec["open"], low)
+        m = c["open"].fullmatch(low)
         if m:
             name = t[m.start("name"):m.end("name")].strip(" .")
             shown = self._open(name)
             if shown:
                 return say("open", name=shown)
-            if focus_window(name):
-                return say("switch", name=name)
+            shown = self._focus(name)
+            if shown:
+                return say("switch", name=shown)
             return None
-        m = re.fullmatch(spec["search_web"], low)
+        m = c["search_web"].fullmatch(low)
         if m:
             q = t[m.start("q"):m.end("q")].strip(" .,\"'")
+            if PERSONAL.search(fold(q)) or NO_QUERY.fullmatch(fold(q)):  # "search my emails for...": not a web search
+                return None
             if site_first == "youtube":        # "YouTube, search X"
                 webbrowser.open("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(q))
                 return say("search", site="YouTube", q=q)
             webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote_plus(q))
             return say("search", site="Google", q=q)
 
-        m = re.fullmatch(spec["press"], low)
+        m = c["press"].fullmatch(low)
         if m:
             combo = key_combo(m.group("k"))
             if combo:
                 keyboard.send(combo)
                 return say("press", k=combo)
         # buttons by name in the window in front (idea from Opensky/Skywin, MIT)
-        m = re.fullmatch(spec["click"], low)
+        m = c["click"].fullmatch(low)
         if m:
             name = click_named(t[m.start("name"):m.end("name")].strip())
             if name:

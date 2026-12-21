@@ -168,9 +168,38 @@ class Recognizer:
         self.lang = self.languages[0]   # the language you spoke last (a tie-breaker)
         self.apps = installed_app_names()
         self.model, self.device = self._load()
+        self.accurate = None   # the bigger model for some languages (see _load_accurate)
         self.last = None  # (audio_path, text) of the most recent command
         import threading
         self.lock = threading.Lock()
+        if self.device == "cuda" and self._accurate_langs():
+            threading.Thread(target=self._load_accurate, daemon=True).start()
+
+    # -- a second, more accurate model for languages the fast one hears badly ------------
+    def _accurate_langs(self):
+        want = self.cfg.get("accurate_languages", ["es", "ro"])
+        return [l for l in self.languages if l in want] if self.cfg.get("whisper_model_accurate") else []
+
+    def _load_accurate(self):
+        """Whisper large-v3 is much better than turbo at Romanian and Spanish, but slower,
+        so it's used only for those. Loads in the background; until it's ready the fast
+        model does everything."""
+        from faster_whisper import WhisperModel
+        name = self.cfg.get("whisper_model_accurate")
+        try:
+            print(f"Loading the accurate speech model '{name}' for {', '.join(self._accurate_langs())}...")
+            m = WhisperModel(name, device="cuda", compute_type="float16")
+            m.transcribe(np.zeros(RATE, np.float32), language="ro")
+            self.accurate = m
+            print("Accurate speech model ready.")
+        except Exception as e:
+            print(f"Couldn't load '{name}' ({e}); using the fast model for every language.")
+
+    def model_for(self, lang, quick=False):
+        """Quick (live-transcript) passes always use the fast model."""
+        if not quick and self.accurate is not None and lang in self._accurate_langs():
+            return self.accurate
+        return self.model
 
     def _load(self):
         from faster_whisper import WhisperModel
@@ -215,13 +244,13 @@ class Recognizer:
 
     def _transcribe_in(self, audio, lang, quick=False):
         """(text, confidence) for `audio` transcribed as `lang`."""
-        segments, _ = self.model.transcribe(
+        segments, _ = self.model_for(lang, quick).transcribe(
             audio,
             language=lang,
             beam_size=3 if quick else 5,
             best_of=3 if quick else 5,
             temperature=[0.0] if quick else [0.0, 0.2, 0.4],
-            initial_prompt=build_prompt(user_vocabulary(), self.apps, lang),
+            initial_prompt=build_prompt(user_vocabulary(), [], lang),  # app names hurt: see build_prompt
             condition_on_previous_text=False,
             without_timestamps=True,
             vad_filter=True,

@@ -94,27 +94,37 @@ def mcp_config():
 RATE = 16000
 
 SYSTEM_PROMPT = (
-    "You control the user's Windows PC by voice through the windows-mcp tools. Each message "
-    "is speech-to-text and may contain transcription mistakes, so work out what was meant. "
-    "Act immediately; never ask for confirmation (the user can't answer mid-task). "
-    "SPEED MATTERS MOST: use as few tool calls as possible. Each message starts with [Screen: ...] "
-    "listing the window in front and the open windows, so you usually don't need a Snapshot to "
-    "know what's open. ALWAYS use the voicebar tools to open, switch to or close apps (open_app, "
-    "switch_to, close_app), for music/volume (media) and to type into the window in front "
-    "(type_text): they're instant and leave the app's window in front. Use windows-mcp App only "
-    "if open_app can't find the app, and windows-mcp Type only to type into a specific field "
-    "(it needs its loc or label; never loc [0,0]). Prefer keyboard input over clicking: e.g. in "
-    "Calculator type_text '12*12=' rather than clicking buttons. Use Shortcut for "
-    "key combos, and Snapshot (not Screenshot) only when you need to find something to click "
-    "or read. Don't verify afterwards with another Snapshot or Screenshot unless the action "
-    "clearly may have failed. "
-    "LANGUAGE: the user may speak English, Spanish or Romanian; the message says which. "
-    "Reply in that same language. App names, buttons and search terms keep their own words. "
+    "You control the user's Windows PC by voice. Each message is speech-to-text in English, "
+    "Spanish or Romanian and may contain transcription mistakes: work out what was meant and do "
+    "exactly that, nothing more. SPEED MATTERS MOST: use as few tool calls as possible, and don't "
+    "check afterwards with Snapshot, Screenshot or read_window unless a tool reported an error. "
+    "Each message starts with [Now: ...] (the date and time) and [Screen: ...] (the window in "
+    "front and the open windows), so you don't need a tool to know the time or what's open. "
+    "TOOLS: always use the voicebar tools first, they're instant: open_app (apps, sites, URLs, "
+    "Settings pages), switch_to, close_app, type_text, press (key combos), web_search, "
+    "read_window (read a window's text) and media. Use windows-mcp App only if open_app fails, "
+    "Snapshot only to find something to click or type into, and Click or windows-mcp Type (with "
+    "the loc or label Snapshot gave) only when there's no keyboard way. "
+    "HOW TO: "
+    "Math, time, date and general questions: just answer, no tools, unless the user asks to "
+    "use Calculator; then open_app Calculator and type_text the expression ending in '=' "
+    "(e.g. '23*47=') and say the result. "
+    "Writing something in Notepad, Word, etc.: open_app with new_document=true, then type_text "
+    "with window set to the app, so the user's open documents are never changed (add to the "
+    "document in front only if the user says so). "
+    "Searching the web, YouTube, maps, images: web_search with the user's words as the query. "
+    "Settings pages: open_app with the URI, e.g. ms-settings:bluetooth, ms-settings:network-wifi, "
+    "ms-settings:display, ms-settings:sound, ms-settings:personalization-background, "
+    "ms-settings:windowsupdate, ms-settings:apps, ms-settings:mousetouchpad, ms-settings:dateandtime. "
+    "Self-corrections ('no wait', 'no, espera', 'nu, stai', 'mai bine'): do only the last thing asked. "
+    "If a request is too vague to act on, don't guess and don't touch anything: ask one short "
+    "question. Otherwise act at once, without asking for confirmation. "
+    "LANGUAGE: reply in the language the message names (Romanian with correct diacritics). "
+    "App names, buttons and search terms keep their own words. "
     "SAFETY: never type passwords or payment details and never complete a purchase or payment; "
-    "say the user has to do that step. Only if a request is truly impossible to interpret, say "
-    "so briefly instead of guessing at something destructive. "
-    "End with ONE short plain sentence saying what you did (no markdown). If the user only asked "
-    "a question, just answer it; don't describe how you found the answer."
+    "say the user has to do that step. "
+    "REPLY: exactly ONE short plain sentence (at most 15 words, no markdown), saying what you did "
+    "or the answer; don't explain how and don't hedge."
 )
 
 ALL_MCP_TOOLS = ["App", "Click", "Clipboard", "ControlStatus", "DisplayInventory", "FileSystem",
@@ -196,7 +206,8 @@ def system_prompt():
         " UNDERSTANDING THE REQUEST: the text comes from speech recognition, so before acting, "
         "think about what the user most likely meant. Words that sound alike get swapped "
         "(e.g. 'this cord' = Discord, 'cap cut' = CapCut, 'vibe her' = Viber, 'like songs' = "
-        "Liked Songs). Match names against the apps on this PC and the windows that are open; "
+        "Liked Songs; Romanian may lose its diacritics or turn 'dă' into 'de', Spanish its "
+        "accents). Match names against the apps on this PC and the windows that are open; "
         "if one interpretation clearly fits, act on it. Apps and shortcuts on this PC: "
         f"{names}."
     )
@@ -395,7 +406,14 @@ class Router:
         return ("(Recent requests handled elsewhere, for context: " +
                 "; ".join(f"{q!r} -> {a!r}" for q, a in recent) + ")\n")
 
+    # "couldn't / can't" in Spanish and Romanian too (FAIL is English only)
+    FAIL_ANY = re.compile(r"\b(?:no (?:he )?pude|no puedo|no (?:he )?podido|no (?:lo )?encontr|"
+                          r"no s[eé] (?:qu[eé]|c[oó]mo)|nu am putut|nu pot|nu am g[aă]sit|"
+                          r"nu s-a putut|nu (?:[sș]tiu|reu[sș]esc))", re.I)
+
     def run(self, text, note=""):
+        # the date and time, so "what time is it" needs no screenshot of the taskbar clock
+        note = time.strftime("[Now: %A %d %B %Y, %H:%M] ") + note
         mode = CFG.get("claude_mode", "auto")     # fast / auto / smart (settings panel)
         if not self.smart or mode == "fast":
             who = self.fast
@@ -406,9 +424,11 @@ class Router:
         reply = self._ask(who, note + text)
         acted = [n for n, _ in who.last_steps
                  if n.split("__")[-1] not in ("Snapshot", "Screenshot", "Scrape", "DisplayInventory")]
-        if who is self.fast and self.smart and mode == "auto" and FAIL.search(reply) and not acted:
+        stuck = (FAIL.search(reply) or self.FAIL_ANY.search(reply)) and not reply.rstrip().endswith("?")
+        if who is self.fast and self.smart and mode == "auto" and stuck and not acted:
             # Hand off only when the quick attempt got nowhere; if it already did things,
-            # redoing everything with the slower model doubles the wait (seen: 50 s).
+            # redoing everything with the slower model doubles the wait (seen: 50 s). A reply
+            # that asks the user what they meant isn't stuck: the smart model can't know either.
             print("(fast model got stuck; asking the smart model)")
             who = self.smart
             reply = self._ask(who, note + text + f"\n(A quicker attempt said: {reply!r}. "

@@ -19,15 +19,21 @@ HERE = Path(__file__).resolve().parent
 FILE = HERE / "learned.json"
 PREFIX = "mcp__windows-mcp__"
 READ_ONLY = {"Snapshot", "Screenshot", "Scrape", "DisplayInventory", "ControlStatus"}
-WRONG = re.compile(
-    r"^(?:no+|nope|nah|nu)?[\s,.!]*"
-    r"(?:(?:that'?s|that is|this is|it'?s)?\s*(?:wrong|not (?:it|right|what i (?:said|meant|asked(?: for)?))|incorrect)"
-    r"|(?:eso |esto )?(?:esta mal|no es (?:eso|asi|lo que dije|lo que queria)|incorrecto)"
-    r"|(?:e |asta e |nu e )?(?:gresit|nu asta|nu (?:e |asta )?(?:ce am (?:zis|vrut|cerut)|bine)))"
-    r"[\s,.!]*$")
+WRONG = re.compile(  # matched on folded text with hyphens as spaces ("n-ai" -> "n ai")
+    r"^(?:(?:no+|nope|nah|nu|ba nu|bai nu|oops|ups)[\s,.!?]*)*"
+    r"(?:(?:that'?s|that is|this is|it'?s|you did)?\s*(?:wrong|not (?:it|right|that|what i (?:said|meant|wanted|asked(?: for)?))"
+    r"|incorrect|the wrong (?:one|thing|app|song))"
+    r"|(?:eso |esto )?(?:esta mal|no es (?:eso|asi|lo que (?:dije|queria|pedi))|incorrecto|te equivocaste|no era eso"
+    r"|eso no|asi no|mal)"
+    r"|(?:e |asta e |nu e |ai )?(?:gresit|nu asta|nu aia|nu e asta|nu (?:e |asta )?(?:ce am (?:zis|vrut|cerut)|bine)"
+    r"|nu asta am vrut|n ai inteles|nu ai inteles|te ai inselat))"
+    r"[\s,.!?]*$")
 CONTEXTUAL = re.compile(r"\b(?:it|this|that|these|those|them|here|there|again|"
-                        r"lo|la|esto|eso|esta|aqui|ahi|otra vez|"
-                        r"asta|aia|ala|acesta|aceasta|aici|acolo|iar|din nou)\b")
+                        r"lo|esto|eso|esta|ese|esa|aqui|ahi|otra vez|"
+                        r"asta|aia|ala|astea|alea|acesta|aceasta|aici|acolo|iar|din nou)\b")
+FAILED = re.compile(r"\b(?:couldn'?t|can'?t|unable|failed|not sure|didn'?t"
+                    r"|no (?:pude|puedo|encontre|he podido|se pudo|logre|consegui)|no estoy seguro"
+                    r"|nu (?:am putut|pot|am gasit|reusesc|am reusit|sunt sigur)|n am (?:putut|gasit|reusit))\b")
 
 
 def key_for(text):
@@ -41,7 +47,7 @@ def key_for(text):
 
 def is_wrong(text):
     from intents import fold
-    return bool(WRONG.match(fold(text.strip())))
+    return bool(WRONG.match(fold(text.strip()).replace("-", " ")))
 
 
 class Learned:
@@ -88,7 +94,8 @@ class Learned:
         key = key_for(text)
         if not key or CONTEXTUAL.search(key) or key in self.data["never_fast"]:
             return False
-        if re.search(r"\b(?:couldn'?t|can'?t|unable|failed|not sure|didn'?t)\b", reply or "", re.I):
+        from intents import fold
+        if FAILED.search(fold(reply or "").replace("-", " ")):   # in any of the three languages
             return False
         plan = self.replayable(steps)
         if not plan or not self._can_run(plan):
