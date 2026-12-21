@@ -35,7 +35,7 @@ Run `uninstall.ps1` in the VoiceBar folder (right-click → Run with PowerShell)
 - **Type:** click the bar, type, press **Enter**.
 - **Ctrl+Alt+C** stops the current task. **Ctrl+Alt+B** shows or hides the bar. **Ctrl+Alt+Q** quits.
 - **Tray icon** (by the clock): show/hide the bar, correct what it heard, stop, Open at login, open the folder or the log, check for updates, quit.
-- **Settings:** hover over the bar for a moment and a panel opens under it: language, Claude (Fast/Auto/Smart), hands-free pause, live transcript, instant commands, open at login, version and updates. Also in the right-click and tray menus.
+- **Settings:** hover over the bar and a cog appears next to the mic; click it for the settings panel: language, Claude (Fast/Auto/Smart), hands-free pause, live transcript, instant commands, show VoiceBar in the tray, the taskbar or both, open at login, version and updates. Also in the right-click and tray menus.
 - **Drag** the bar by its left icon. **Right-click** for the menu.
 
 ## How it gets fast

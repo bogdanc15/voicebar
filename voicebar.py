@@ -58,7 +58,7 @@ os.environ["ENABLE_TOOL_SEARCH"] = "false"
 
 
 SETTINGS_KEYS = ("languages", "claude_mode", "auto_send_after_silence", "live_transcript",
-                 "instant_commands", "learn_shortcuts")
+                 "instant_commands", "learn_shortcuts", "show_in")
 
 
 def save_settings():
@@ -729,6 +729,11 @@ def main():
         elif STARTUP_LINK.exists():
             STARTUP_LINK.unlink()
 
+    def set_show_in(value):
+        set_cfg("show_in", value)
+        tray.set_visible(value in ("tray", "both"))
+        bar.set_taskbar(value in ("taskbar", "both"))
+
     def settings_rows():
         import updater
         from tray import STARTUP_LINK
@@ -753,6 +758,9 @@ def main():
              "value": CFG.get("live_transcript", True), "set": lambda v: set_cfg("live_transcript", v)},
             {"type": "toggle", "title": "Instant commands", "sub": "Do simple things without Claude",
              "value": CFG.get("instant_commands", True), "set": set_instant},
+            {"type": "choice", "title": "Show VoiceBar in", "hint": "where its icon goes",
+             "options": [("Tray", "tray"), ("Taskbar", "taskbar"), ("Both", "both")],
+             "value": CFG.get("show_in", "tray"), "set": set_show_in},
             {"type": "toggle", "title": "Open at login", "sub": "Start VoiceBar when you sign in",
              "value": STARTUP_LINK.exists(), "set": set_login},
             {"type": "info", "title": "Talk shortcut",
@@ -804,7 +812,9 @@ def main():
 
     tray = Tray(bar, on_correct=correct_last, on_cancel=on_cancel, on_quit=on_quit,
                 on_update=check_updates_now, on_settings=bar.open_settings)
-    tray.start()
+    show_in = CFG.get("show_in", "tray")
+    tray.start(visible=show_in in ("tray", "both"))
+    bar.set_taskbar(show_in in ("taskbar", "both"))
     keyboard.add_hotkey(cancel, on_cancel)
     keyboard.add_hotkey(CFG.get("quit_hotkey", "ctrl+alt+q"), on_quit)
     keyboard.add_hotkey(CFG.get("toggle_bar_hotkey", "ctrl+alt+b"), lambda: bar.call(bar.toggle))

@@ -61,5 +61,14 @@ class Tray:
     def stop(self):
         self.icon.stop()
 
-    def start(self):
-        self.icon.run_detached()
+    def start(self, visible=True):
+        self.want = visible
+        self.icon.run_detached(setup=lambda icon: setattr(icon, "visible", self.want))
+
+    def set_visible(self, on):
+        """Show or hide the icon by the clock (it keeps running either way)."""
+        self.want = on
+        try:
+            self.icon.visible = on
+        except Exception:
+            pass   # not set up yet: setup() above applies `want`

@@ -21,6 +21,10 @@ try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)  # per-monitor DPI aware
 except Exception:
     pass
+try:  # its own taskbar button and icon, not grouped under "pythonw"
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("bogdanc15.VoiceBar")
+except Exception:
+    pass
 
 # ---- colours -----------------------------------------------------------------
 PILL = "#20252f"
@@ -53,6 +57,7 @@ user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
 user32.GetParent.restype = wt.HWND
 user32.GetParent.argtypes = [wt.HWND]
 user32.GetForegroundWindow.restype = wt.HWND
+user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.SetForegroundWindow.argtypes = [wt.HWND]
 user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
 user32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
@@ -171,6 +176,28 @@ def mic_button(size, color):
     return ImageTk.PhotoImage(im.resize((size, size), Image.LANCZOS))
 
 
+def gear_button(size, color, ring=None):
+    """A settings cog on the pill's colour; `ring` adds a round hover background."""
+    import math
+    S = size * SS
+    im = Image.new("RGBA", (S, S), _rgb(PILL) + (255,))
+    d = ImageDraw.Draw(im)
+    bg = ring or PILL
+    if ring:
+        d.ellipse([0, 0, S - 1, S - 1], fill=ring)
+    c, r_in, r_out, tw = S / 2, S * 0.25, S * 0.335, S * 0.075
+    for i in range(8):
+        a = i * math.pi / 4
+        ca, sa = math.cos(a), math.sin(a)
+        pts = [(c + ca * r - sa * w, c + sa * r + ca * w)
+               for r, w in ((r_in * 0.9, -tw), (r_out, -tw * 0.8), (r_out, tw * 0.8), (r_in * 0.9, tw))]
+        d.polygon(pts, fill=color)
+    d.ellipse([c - r_in, c - r_in, c + r_in, c + r_in], fill=color)
+    h = S * 0.105
+    d.ellipse([c - h, c - h, c + h, c + h], fill=bg)
+    return ImageTk.PhotoImage(im.resize((size, size), Image.LANCZOS))
+
+
 def app_icon(size):
     ico = Image.open(HERE / "icon.png").convert("RGBA").resize((size, size), Image.LANCZOS)
     bg = Image.new("RGBA", (size, size), _rgb(PILL) + (255,))
@@ -228,8 +255,9 @@ class Bar:
         left = pad + icon_px + int(10 * s)
         self.entry = tk.Entry(c, bg=PILL, fg=DIM, insertbackground=FG, relief="flat",
                               font=("Segoe UI Variable Text", 11), highlightthickness=0, bd=0)
-        c.create_window(left, self.H // 2, anchor="w", window=self.entry,
-                        width=self.W - left - mic_px - pad - int(8 * s))
+        self.entry_w = self.W - left - mic_px - pad - int(8 * s)
+        self.entry_win = c.create_window(left, self.H // 2, anchor="w", window=self.entry,
+                                         width=self.entry_w)
         self.entry.insert(0, placeholder)
         self.entry.bind("<FocusIn>", self._focus_in)
         self.entry.bind("<FocusOut>", lambda e: self._show_status())
@@ -249,13 +277,24 @@ class Bar:
         c.tag_bind(self.icon_id, "<ButtonPress-1>", self._drag_start)
         c.tag_bind(self.icon_id, "<B1-Motion>", self._drag)
 
-        # settings panel: opens when you hover over the bar (see panel.py)
+        # settings: hovering over the bar shows a cog next to the mic; clicking it opens
+        # the settings panel under the bar (see panel.py)
         self.panel = None
-        self._hover_since, self._last_inside = None, 0.0
+        self.taskbar = None
+        self._last_inside, self._gear_on = 0.0, False
         if settings:
             from panel import Panel
             self.panel = Panel(self, settings)
-            self.mic_left = self.W - pad - mic_px - int(6 * s)
+            gear_px = int(24 * s)
+            gx = self.W - pad - mic_px - int(6 * s) - gear_px // 2
+            self.gear_imgs = {"off": gear_button(gear_px, DIM),
+                              "on": gear_button(gear_px, FG, ring="#2f3644")}
+            self.gear = c.create_image(gx, self.H // 2, image=self.gear_imgs["off"], state="hidden")
+            self.entry_w_gear = gx - gear_px // 2 - int(4 * s) - left
+            c.tag_bind(self.gear, "<Button-1>", lambda e: self.toggle_settings())
+            c.tag_bind(self.gear, "<Enter>", lambda e: self._gear_hover(True))
+            c.tag_bind(self.gear, "<Leave>", lambda e: self._gear_hover(False))
+            self._gear_hi = False
 
         menu = tk.Menu(root, tearoff=0)
         if settings:
@@ -476,35 +515,100 @@ class Bar:
     def open_settings(self):
         """From a menu: open the panel and keep it until you've been in it."""
         if self.panel:
+            if not self.visible:
+                self.show()
             self._hide_toast()
+            self._forget_clicks()
             self.panel.show(pinned=True)
             self._last_inside = time.time()
 
+    def toggle_settings(self):
+        if self.panel.open:
+            self.panel.hide()
+        else:
+            self._hide_toast()
+            self._forget_clicks()
+            self.panel.show()
+        self._draw_gear()
+
+    @staticmethod
+    def _forget_clicks():
+        """Clear Windows' "clicked since you last asked" flags, so the click that opened
+        the panel doesn't count as a click outside it."""
+        user32.GetAsyncKeyState(0x01)
+        user32.GetAsyncKeyState(0x02)
+
+    def _gear_hover(self, on):
+        self._gear_hi = on
+        self.c.config(cursor="hand2" if on else "")
+        self._draw_gear()
+
+    def _draw_gear(self):
+        hi = self._gear_hi or self.panel.open
+        self.c.itemconfig(self.gear, image=self.gear_imgs["on" if hi else "off"])
+
+    def _show_gear(self, on):
+        if on != self._gear_on:
+            self._gear_on = on
+            self.c.itemconfig(self.gear, state="normal" if on else "hidden")
+            self.c.itemconfig(self.entry_win, width=self.entry_w_gear if on else self.entry_w)
+            if not on:
+                self._gear_hi = False
+                self.c.config(cursor="")
+
     def _hover_watch(self):
-        """Hovering over the bar (not the mic) for a moment opens the settings; moving
-        away from both closes them."""
+        """Shows the cog while the mouse is over the bar. An open panel closes when you
+        click somewhere else, move away from it for a while, or start talking."""
         try:
             px, py = self.root.winfo_pointerxy()
             now = time.time()
-            in_bar = self.visible and self.x <= px < self.x + self.W and self.y <= py < self.y + self.H
             p = self.panel
+            in_bar = self.visible and self.x <= px < self.x + self.W and self.y <= py < self.y + self.H
             in_gap = p.open and self.x <= px < self.x + self.W and self.y + self.H <= py < p.rect[1]
-            if in_bar or in_gap or p.contains(px, py):
+            inside = in_bar or in_gap or p.contains(px, py)
+            if inside:
                 self._last_inside = now
-            if not p.open:
-                if in_bar and px < self.x + self.mic_left and self.state == "idle":
-                    self._hover_since = self._hover_since or now
-                    if now - self._hover_since > 0.45:
-                        self._hide_toast()
-                        p.show()
-                else:
-                    self._hover_since = None
-            elif (not p.pinned and now - self._last_inside > 0.45) or self.state != "idle":
-                p.hide()
-                self._hover_since = None
+            if p.open:
+                clicked = (user32.GetAsyncKeyState(0x01) | user32.GetAsyncKeyState(0x02)) & 0x8001
+                if (self.state != "idle" or (clicked and not inside)
+                        or (not p.pinned and now - self._last_inside > 1.5)):
+                    p.hide()
+                    self._draw_gear()
+            self._show_gear(self.visible and self.state == "idle"
+                            and (p.open or now - self._last_inside < 0.3))
         except Exception as e:
             print(f"(settings hover: {e})")
-        self.root.after(100, self._hover_watch)
+        self.root.after(30 if self.panel.open else 80, self._hover_watch)
+
+    # ---- taskbar button (optional; see "Show VoiceBar in") ------------------------
+    def set_taskbar(self, on):
+        """A taskbar button: an invisible, always-minimised window. Clicking it shows or
+        hides the bar, like the tray icon."""
+        if on and self.taskbar is None:
+            t = self.taskbar = tk.Toplevel(self.back)
+            t.title("VoiceBar")
+            try:
+                t.iconbitmap(str(HERE / "icon.ico"))
+            except tk.TclError:
+                pass
+            t.geometry("1x1-32000-32000")
+            t.attributes("-alpha", 0.0)
+            t.withdraw()
+            hwnd = _hwnd(t)
+            ex = user32.GetWindowLongPtrW(hwnd, -20)
+            user32.SetWindowLongPtrW(hwnd, -20, (ex | 0x40000) & ~0x80)  # APPWINDOW, not TOOLWINDOW
+            user32.SetWindowLongPtrW(hwnd, -8, 0)                         # no owner
+            t.iconify()
+            t.bind("<Map>", self._taskbar_click)
+        elif not on and self.taskbar is not None:
+            self.taskbar.destroy()
+            self.taskbar = None
+
+    def _taskbar_click(self, _e=None):
+        t = self.taskbar
+        if t is not None and t.state() == "normal":
+            t.after_idle(t.iconify)
+            self.toggle()
 
     def run(self):
         self.back.mainloop()

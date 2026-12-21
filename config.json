@@ -14,6 +14,7 @@
   "smart_model": "sonnet",
   "smart_effort": "medium",
   "claude_mode": "auto",
+  "show_in": "tray",
   "instant_commands": true,
   "learn_shortcuts": true,
   "early_transcription": true,
