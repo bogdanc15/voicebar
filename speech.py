@@ -1,13 +1,17 @@
-"""Speech-to-text for VoiceBar, tuned to understand *you*.
+"""Speech-to-text for VoiceBar, tuned for short spoken commands in several languages.
 
-- Runs Whisper large-v3-turbo on the GPU (falls back to the CPU if CUDA fails).
-- Primes Whisper with the names of the apps on this PC plus your own
-  vocabulary.txt, so it spells "CapCut", "Viber", "Discord" right.
-- Understands English, Spanish and Romanian ("languages" in config.json): it detects
-  which one you're speaking, leans towards the language you used last for short
-  phrases, and when two languages are close it transcribes both and keeps the one
-  Whisper is more sure of. While you talk, the live transcript is redone in the new
-  language as soon as the detection changes its mind.
+- Runs Whisper large-v3 on the GPU, compressed (int8) so it needs about 1.7 GB of video
+  memory (falls back to a small model on the CPU if CUDA fails).
+- One pass per command. The slow part of Whisper is "encoding" the sound; writing out the
+  words is quick. So the sound is encoded once, and the language check and the transcripts
+  in each possible language all reuse that. The window is as long as the command (10 s at
+  least) instead of Whisper's usual 30 s, which makes encoding about 7x faster.
+- Language ("languages" in config.json): unless it's obvious, the command is transcribed
+  in every language and the best mix of "sounds like this language" and "the words make
+  sense" wins. Detection alone heard casual Romanian as English or Russian.
+- While you talk, each live transcript re-hears everything, so a language it got wrong at
+  first is corrected, including the words already shown.
+- App names are NOT given to Whisper as hints: a long list made every test worse.
 - Applies corrections.json (things it misheard -> what you meant) after transcribing.
 - Learns: when you correct a transcript from the bar's right-click menu, the
   changed words are added to corrections.json and vocabulary.txt automatically.
@@ -17,11 +21,13 @@
 import difflib
 import glob
 import json
+import math
 import os
 import re
 import sys
 import time
 import wave
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -57,7 +63,7 @@ def installed_app_names(limit=120):
                       r"manual|support|settings|\bfaq\b", re.I)
     names = []
     for root in roots:
-        for p in root.rglob("*.lnk") if root.exists() else []:
+        for p in (f for f in root.rglob("*") if f.suffix.lower() in (".lnk", ".url")) if root.exists() else []:
             n = p.stem.strip()
             if not skip.search(n) and 2 <= len(n) <= 40 and n not in names:
                 names.append(n)
@@ -74,38 +80,16 @@ def user_vocabulary():
             if l.strip() and not l.startswith("#")]
 
 
-PROMPT_INTRO = {
-    "en": ("Voice commands for a Windows PC, e.g. open an app, play music, search the web. ", "Names: "),
-    "es": ("Comandos de voz para un PC con Windows, por ejemplo: abre una aplicación, pon música, "
-           "busca en internet. ", "Nombres: "),
-    "ro": ("Comenzi vocale pentru un PC cu Windows, de exemplu: deschide o aplicație, pune muzică, "
-           "caută pe internet. ", "Nume: "),
-}
+def build_prompt(vocab):
+    """Your own words, as a spelling hint. The same for every language and kept short."""
+    return ", ".join(dict.fromkeys(vocab[:12])) + "." if vocab else None
 
 
-def build_prompt(vocab, apps, lang="en"):
-    """Whisper's initial prompt, in the spoken language: a short context sentence plus
-    names to spell right."""
-    words, seen = [], set()
-    for w in vocab + apps:
-        if w.lower() not in seen:
-            seen.add(w.lower())
-            words.append(w)
-    intro, label = PROMPT_INTRO.get(lang, PROMPT_INTRO["en"])
-    out = intro + label
-    for w in words:  # keep it well under Whisper's ~224-token prompt limit
-        if len(out) + len(w) + 2 > 700:
-            break
-        out += w + ", "
-    return out.rstrip(", ") + "."
-
-
-def _is_prompt_echo(text):
-    """Whisper sometimes repeats its prompt when it hears silence."""
-    t = text.strip().lower()
-    bare = t.rstrip(".!?:, ")
-    return any(t.startswith(intro[:25].lower()) or bare == label.strip().rstrip(":").lower()
-               or t.startswith(label.strip().lower()) for intro, label in PROMPT_INTRO.values())
+# What Whisper invents when it hears only noise (it learned them from video subtitles).
+PHANTOM = re.compile(r"^\W*(?:thank(?:s| you)(?: so much| very much)? for watching|"
+                     r"(?:să )?vă mulțumi(?:m|t) pentru vizionare|mulțumesc pentru vizionare|"
+                     r"gracias por ver(?: el v[ií]deo)?|subt[ií]tulos (?:realizados )?por .*|"
+                     r"(?:please )?(?:like and )?subscribe.*|[\s.…♪]*)\W*$", re.I)
 
 
 # ---- corrections -----------------------------------------------------------------
@@ -162,122 +146,145 @@ def learn(heard, meant):
 
 # ---- the recogniser ----------------------------------------------------------------
 class Recognizer:
+    SURE = 0.97        # detection this sure: transcribe in that language only
+    WORDS = 4.0        # weight of "the words make sense" against "sounds like this language"
+    DOUBT = -0.6       # confidence below this: listen again with a longer window
+    MIN_WINDOW = 1000  # shortest window to encode, in 10 ms frames
+
     def __init__(self, cfg):
         self.cfg = cfg
         self.languages = [l for l in (cfg.get("languages") or [cfg.get("language") or "en"]) if l]
-        self.lang = self.languages[0]   # the language you spoke last (a tie-breaker)
-        self.apps = installed_app_names()
-        self.model, self.device = self._load()
-        self.accurate = None   # the bigger model for some languages (see _load_accurate)
+        self.lang = self.languages[0]   # the language you spoke last
         self.last = None  # (audio_path, text) of the most recent command
         import threading
         self.lock = threading.Lock()
-        if self.device == "cuda" and self._accurate_langs():
-            threading.Thread(target=self._load_accurate, daemon=True).start()
-
-    # -- a second, more accurate model for languages the fast one hears badly ------------
-    def _accurate_langs(self):
-        want = self.cfg.get("accurate_languages", ["es", "ro"])
-        return [l for l in self.languages if l in want] if self.cfg.get("whisper_model_accurate") else []
-
-    def _load_accurate(self):
-        """Whisper large-v3 is much better than turbo at Romanian and Spanish, but slower,
-        so it's used only for those. Loads in the background; until it's ready the fast
-        model does everything."""
-        from faster_whisper import WhisperModel
-        name = self.cfg.get("whisper_model_accurate")
-        try:
-            print(f"Loading the accurate speech model '{name}' for {', '.join(self._accurate_langs())}...")
-            m = WhisperModel(name, device="cuda", compute_type="float16")
-            m.transcribe(np.zeros(RATE, np.float32), language="ro")
-            self.accurate = m
-            print("Accurate speech model ready.")
-        except Exception as e:
-            print(f"Couldn't load '{name}' ({e}); using the fast model for every language.")
-
-    def model_for(self, lang, quick=False):
-        """Quick (live-transcript) passes always use the fast model."""
-        if not quick and self.accurate is not None and lang in self._accurate_langs():
-            return self.accurate
-        return self.model
+        self.model, self.device = self._load()
 
     def _load(self):
         from faster_whisper import WhisperModel
-        name = self.cfg.get("whisper_model", "large-v3-turbo")
         if self.cfg.get("whisper_device", "auto") != "cpu":
+            name = self.cfg.get("speech_model", "large-v3")
             try:
                 _add_cuda_dlls()
                 print(f"Loading speech model '{name}' on the GPU (first run downloads it)...")
-                m = WhisperModel(name, device="cuda", compute_type="float16")
-                m.transcribe(np.zeros(RATE, np.float32), language="en")  # make sure CUDA works
-                return m, "cuda"
+                self._use(WhisperModel(name, device="cuda", compute_type="int8_float16"))
+                self._read(np.zeros((128, 100), np.float32), self.MIN_WINDOW)  # check CUDA, warm up
+                return self.model, "cuda"
             except Exception as e:
                 print(f"GPU speech failed ({e}); using the CPU instead.")
         cpu_name = self.cfg.get("whisper_cpu_model", "small")
         if cpu_name.endswith(".en") and self.languages != ["en"]:
             cpu_name = cpu_name[:-3]  # English-only models can't do Spanish or Romanian
         print(f"Loading speech model '{cpu_name}' on the CPU...")
-        return WhisperModel(cpu_name, device="cpu", compute_type="int8"), "cpu"
+        self._use(WhisperModel(cpu_name, device="cpu", compute_type="int8"))
+        return self.model, "cpu"
+
+    def _use(self, model):
+        from faster_whisper.vad import VadOptions
+        self.model, self.tok = model, {}
+        self.vad = VadOptions(min_silence_duration_ms=700, speech_pad_ms=300)
 
     @staticmethod
     def _clean_audio(audio):
+        if not len(audio):
+            return np.zeros(0, np.float32)
         audio = audio - float(np.mean(audio))           # remove DC offset
-        peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+        peak = float(np.max(np.abs(audio)))
         if 0.001 < peak < 0.5:                           # quiet mic: boost to a good level
             audio = audio * (0.7 / peak)
         return audio.astype(np.float32)
 
-    # -- language ---------------------------------------------------------------------
-    def detect(self, audio, prior=None):
-        """Scores for each allowed language, best first: [(lang, score), ...].
-        The language you spoke last gets a small head start, because detection
-        is shaky on two or three words ("Spotify" sounds the same everywhere)."""
+    def _tokenizer(self, lang):
+        if lang not in self.tok:
+            from faster_whisper.tokenizer import Tokenizer
+            self.tok[lang] = Tokenizer(self.model.hf_tokenizer, self.model.model.is_multilingual,
+                                       task="transcribe", language=lang)
+        return self.tok[lang]
+
+    def _decode(self, enc, langs, hint):
+        """{lang: (text, confidence, chance it's not speech)}, all languages in one batch."""
+        import ctranslate2
+        from faster_whisper.transcribe import get_suppressed_tokens
+        prompts = []
+        for l in langs:
+            t = self._tokenizer(l)
+            prompts.append(self.model.get_prompt(t, t.encode(" " + hint) if hint else [],
+                                                 without_timestamps=True))
+        if len(langs) > 1:
+            one = np.array(enc.to_device(ctranslate2.Device.cpu))
+            enc = ctranslate2.StorageView.from_array(np.repeat(one, len(langs), axis=0))
+        results = self.model.model.generate(
+            enc, prompts, beam_size=1, return_scores=True, return_no_speech_prob=True,
+            max_length=self.model.max_length,
+            suppress_tokens=get_suppressed_tokens(self._tokenizer(langs[0]), [-1]))
+        out = {}
+        for l, r in zip(langs, results):
+            ids = r.sequences_ids[0]
+            text = self._tokenizer(l).decode(ids).strip()
+            conf = r.scores[0] * len(ids) / (len(ids) + 1) if text else -9.0
+            out[l] = (text, conf, r.no_speech_prob)
+        return out
+
+    def _read(self, feats, window, hint=None):
+        """(language, (text, confidence, silence)): encode once, then pick the language."""
+        from faster_whisper.audio import pad_or_trim
+        enc = self.model.encode(pad_or_trim(feats, window))
         if len(self.languages) == 1:
-            return [(self.languages[0], 1.0)]
-        _, _, probs = self.model.detect_language(audio=audio, vad_filter=True)
-        probs = dict(probs)
-        prior = prior or self.lang
-        bonus = float(self.cfg.get("language_stickiness", 1.5))
-        scores = {l: probs.get(l, 0.0) * (bonus if l == prior else 1.0) for l in self.languages}
-        total = sum(scores.values()) or 1.0
-        return sorted(((l, v / total) for l, v in scores.items()), key=lambda x: -x[1])
+            p = {self.languages[0]: 1.0}
+        else:
+            probs = {t[2:-2]: v for t, v in self.model.model.detect_language(enc)[0]}
+            p = {l: max(probs.get(l, 0.0), 1e-6) for l in self.languages}
+        total = sum(p.values())
+        top = max(p, key=p.get)
+        heard = self._decode(enc, [top] if p[top] / total >= self.SURE else self.languages, hint)
+        best = max(heard, key=lambda l: math.log(p[l] / total) + self.WORDS * heard[l][1])
+        return best, heard[best]
 
-    def _transcribe_in(self, audio, lang, quick=False):
-        """(text, confidence) for `audio` transcribed as `lang`."""
-        segments, _ = self.model_for(lang, quick).transcribe(
-            audio,
-            language=lang,
-            beam_size=3 if quick else 5,
-            best_of=3 if quick else 5,
-            temperature=[0.0] if quick else [0.0, 0.2, 0.4],
-            initial_prompt=build_prompt(user_vocabulary(), [], lang),  # app names hurt: see build_prompt
-            condition_on_previous_text=False,
-            without_timestamps=True,
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 700, "speech_pad_ms": 300},
-            no_speech_threshold=0.6,
-        )
-        segs = list(segments)
+    def _hear(self, audio, live=False):
+        """(text, language) of clean audio. `live`: one quick read only, for the text shown
+        while you talk; self.final says whether that read is good enough to use as it is."""
+        self.final = True
+        from faster_whisper.vad import collect_chunks, get_speech_timestamps
+        speech = get_speech_timestamps(audio, self.vad)
+        if not speech:
+            return "", self.lang
+        audio = np.concatenate(collect_chunks(audio, speech)[0], axis=0)
+        feats = self.model.feature_extractor(audio)[:, :-1]
+        n = feats.shape[-1]
+        if n > 2800:                                     # nearly 30 s or longer: the usual way
+            return self._careful(audio, None)
+        window = min(3000, max(self.MIN_WINDOW, -(-(n + 200) // 100) * 100))
+        best, (text, conf, silence) = self._read(feats, window, build_prompt(user_vocabulary()))
+        if live:
+            self.final = bool(text) and conf >= self.DOUBT
+            return ("" if PHANTOM.match(text) else text), best
+        if conf < self.DOUBT and window < 2000:          # doubtful: listen again, longer window, no hint
+            again = self._read(feats, 2000)
+            if again[1][1] > conf:
+                best, (text, conf, silence) = again
+        raw = text.encode()
+        if text and (conf < -1.0 or len(raw) / len(zlib.compress(raw)) > 2.4):  # unsure or looping
+            return self._careful(audio, best)
+        if PHANTOM.match(text) or (silence > 0.6 and conf < -0.7):
+            text = ""
+        return text, best
+
+    def _careful(self, audio, lang):
+        """Whisper's slower standard procedure, for long or hard recordings."""
+        if lang is None:
+            _, _, probs = self.model.detect_language(audio=audio)
+            probs = dict(probs)
+            lang = max(self.languages, key=lambda l: probs.get(l, 0.0))
+        segs, _ = self.model.transcribe(audio, language=lang, beam_size=5, temperature=[0.0, 0.2, 0.4],
+                                        condition_on_previous_text=False, without_timestamps=True)
         text = " ".join(x.text.strip() for x in segs).strip()
-        conf = (sum(x.avg_logprob for x in segs) / len(segs)) if segs else -9.0
-        return ("" if _is_prompt_echo(text) else text), conf
+        return ("" if PHANTOM.match(text) else text), lang
 
-    def raw(self, audio, quick=False):
-        """(transcript, language) with no corrections and nothing saved. Thread-safe.
-        When two languages are close, both are tried and the one Whisper is more
-        confident in wins."""
+    def raw(self, audio, live=False):
+        """(transcript, language) with no corrections and nothing saved. Thread-safe."""
         audio = self._clean_audio(audio)
         with self.lock:
-            ranked = self.detect(audio)
-            best, p = ranked[0]
-            text, conf = self._transcribe_in(audio, best, quick)
-            if (not quick and len(ranked) > 1 and p < float(self.cfg.get("language_sure", 0.8))):
-                other = ranked[1][0]
-                text2, conf2 = self._transcribe_in(audio, other)
-                if conf2 > conf + 0.05 and text2:
-                    print(f"(language: {other} beat {best}: {conf2:.2f} vs {conf:.2f})")
-                    return text2, other
-            return text, best
+            return self._hear(audio, live)
 
     def transcribe(self, audio, raw=None):
         """Final transcript with your corrections applied; the recording is kept in

@@ -11,7 +11,7 @@ using System.Text.RegularExpressions;
 
 [assembly: System.Reflection.AssemblyTitle("VoiceBar Setup")]
 [assembly: System.Reflection.AssemblyProduct("VoiceBar")]
-[assembly: System.Reflection.AssemblyVersion("1.1.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
 
 static class Setup
 {

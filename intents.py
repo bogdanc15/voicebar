@@ -181,7 +181,7 @@ L = {
         filler_end=["te rog", "te rog frumos", "va rog", "acum", "mersi", "multumesc", "pentru mine", "si asta",
                     "si pe asta", "din nou", "iar", "imediat", "frate", "boss", "sefu", "bro", "ma", "ba", "bai",
                     "putin", "un pic", "nitel", "repede", "rapid", "daca poti", "daca se poate", "odata", "o data"],
-        anywhere=r"\b(?:te rog(?: frumos)?|va rog(?: frumos)?|si mie|si pentru mine)\b",
+        anywhere=r"\b(?:(?:te )?rog frumos|te rog|va rog(?: frumos)?|si mie|si pentru mine)\b",
         multi=r"\b(?:si|apoi|dupa aceea|dupa|dar|pe urma)\b",
         browser=(r"(?:deschide(?: ?mi)?|deschizi|porneste(?: ?mi)?|intra pe|intra in|du te pe|du te in|mergi pe)"
                  r"(?: un| in)? (?:browser(?: ?ul)?|chrome(?: ?ul)?|google chrome|opera(?: gx)?|edge(?: ?ul)?"
@@ -277,7 +277,10 @@ BUILTIN = {  # Windows apps that have no Start-menu shortcut file
 }
 ARTICLES = r"\b(?:the|app|application|program|el|la|los|las|aplicacion|programa|aplicatia|programul)\b"
 # Names Whisper garbles, mostly in Romanian/Spanish ("Stim-ul" = Steam-ul)
-NAME_ALIASES = {"spotifai": "Spotify", "spotifay": "Spotify", "spotifi": "Spotify", "stim": "Steam",
+NAME_ALIASES = {"spotifai": "Spotify", "spotifay": "Spotify", "spotifi": "Spotify", "stim": "Steam", "stam": "Steam", "steem": "Steam",
+                "opera gix": "Opera GX", "opera gics": "Opera GX", "opera g x": "Opera GX",
+                **dict.fromkeys(("euro truck", "euro truck simulator", "euro truck simulator 2", "eurotruc",
+                                 "eurotruc simulator 2", "euro truc"), "eurotrucks2"),   # its program's name
                 "discor": "Discord", "iutub": "YouTube", "yutub": "YouTube", "youtub": "YouTube",
                 "crom": "Chrome", "gugal": "Google"}
 # Pronouns and vague words: "close this", "cierra la ventana", "închide asta" go to Claude
@@ -348,6 +351,27 @@ def _drop(text, rx):
     return _SPACES.sub(" ", "".join(out)).strip()
 
 
+def steam_games():
+    """{name: steam:// link} of the installed Steam games, from Steam's own library files."""
+    import winreg
+    games = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as k:
+            root = Path(winreg.QueryValueEx(k, "SteamPath")[0])
+        libs = re.findall(r'"path"\s+"([^"]+)"',
+                          (root / "steamapps/libraryfolders.vdf").read_text("utf-8", "replace"))
+        for lib in libs or [str(root)]:
+            for f in (Path(lib.replace("\\\\", "\\")) / "steamapps").glob("appmanifest_*.acf"):
+                t = f.read_text("utf-8", "replace")
+                gid, name = re.search(r'"appid"\s+"(\d+)"', t), re.search(r'"name"\s+"([^"]+)"', t)
+                if gid and name and not re.search(r"redistributable|bonus content|proton|soundtrack",
+                                                  name[1], re.I):
+                    games[name[1]] = f"steam://rungameid/{gid[1]}"
+    except (OSError, ValueError):
+        pass   # no Steam here
+    return games
+
+
 def _shortcuts():
     roots = [
         Path(os.environ.get("USERPROFILE", "")) / "Desktop",
@@ -412,10 +436,10 @@ def _vague(name, closing=False):
 
 class Intents:
     def __init__(self):
-        self.apps = _shortcuts()
+        self.apps = {**{_norm(n): u for n, u in steam_games().items()}, **_shortcuts()}
 
     def refresh(self):
-        self.apps = _shortcuts()
+        self.apps = {**{_norm(n): u for n, u in steam_games().items()}, **_shortcuts()}
 
     # -- matching -----------------------------------------------------------------
     def find_app(self, name):

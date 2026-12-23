@@ -20,6 +20,11 @@ import sounddevice as sd
 
 HERE = Path(__file__).resolve().parent
 CFG = json.loads((HERE / "config.json").read_text(encoding="utf-8-sig"))
+# Settings files from before 1.2 name the models that were the defaults then.
+for _key, _old, _new in (("claude_model", "haiku", "claude-sonnet-5-6"),
+                         ("smart_model", "sonnet", "claude-sonnet-5-6")):
+    if CFG.get(_key) == _old:
+        CFG[_key] = _new
 
 # Running hidden (pythonw): there is no console, so send all output to a log file.
 if sys.stdout is None or sys.stderr is None:
@@ -201,7 +206,8 @@ def system_prompt():
     """The base instructions plus the app names on this PC, so Claude can work out
     what a misheard name was meant to be."""
     from speech import installed_app_names, user_vocabulary
-    names = ", ".join(dict.fromkeys(user_vocabulary() + installed_app_names(80)))
+    from intents import steam_games
+    names = ", ".join(dict.fromkeys(user_vocabulary() + list(steam_games()) + installed_app_names(80)))
     return SYSTEM_PROMPT + (
         " UNDERSTANDING THE REQUEST: the text comes from speech recognition, so before acting, "
         "think about what the user most likely meant. Words that sound alike get swapped "
@@ -255,8 +261,12 @@ class Claude:
         ]
         if blocked:
             cmd += ["--disallowedTools", ",".join(blocked)]
+        # Without these, Claude Code does some extra work after each answer (e.g. suggesting
+        # a next prompt) and only then says it's done: 0.7-1.5 s of waiting per command.
+        env = dict(os.environ, CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION="false",
+                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
         proc = subprocess.Popen(
-            cmd, cwd=HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            cmd, cwd=HERE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
@@ -377,18 +387,20 @@ class SilenceDetector:
 
 FAIL = re.compile(r"\b(?:couldn'?t|can'?t|cannot|unable|wasn'?t able|failed|not sure|"
                   r"didn'?t (?:work|find|open))\b", re.I)
-COMPLEX = re.compile(r"\b(?:then|after that|afterwards|and also|once that'?s done)\b", re.I)
+COMPLEX = re.compile(r"\b(?:then|after that|afterwards|and also|once that'?s done"
+                     r"|luego|despu[eé]s|y tambi[eé]n|cuando termines"
+                     r"|apoi|dup[aă] (?:aia|aceea|care)|pe urm[aă]|[sșş]i dup[aă]|c[aâ]nd termini)\b", re.I)
 
 
 def is_hard(text):
     """Multi-step or long requests go to the smart model."""
     return (len(text.split()) > 20 or bool(COMPLEX.search(text))
-            or len(re.findall(r"\band\b", text, re.I)) >= 2)
+            or len(re.findall(r"\b(?:and|y|[sșş]i)\b", text, re.I)) >= 2)
 
 
 class Router:
-    """Two warm Claude processes: a fast one (Haiku) for everyday requests and a
-    smart one (Sonnet) for multi-step requests or when the fast one gets stuck.
+    """Two warm Claude processes: a quick one (low effort) for everyday requests and a
+    smart one (more effort) for multi-step requests or when the fast one gets stuck.
     Adapted from WINDOLIVE's "strong model plans, fast model acts" idea, on your Claude plan."""
 
     def __init__(self):
@@ -500,27 +512,40 @@ def main():
         - On the GPU it shows a live transcript on the bar with the language it hears.
           Every pass re-hears everything from the start, so when it realises you're
           speaking another language, the words already shown are redone in that one.
-        - At each pause it makes a full-quality transcript; if you've stopped talking by
-          the time it sends, that one is used straight away."""
+        - As soon as you pause it transcribes once more; if you've stopped talking by the
+          time it sends, that transcript is used straight away."""
         live = CFG.get("live_transcript", True)
-        last_n, shown_lang = 0, None
+        last_n, shown_lang, next_live = 0, None, 0.0
         while rec.active:
-            time.sleep(0.35)
+            time.sleep(0.08)
             r = model.get("r")
             audio = rec.snapshot()
-            if not r or len(audio) < RATE * 0.6 or last_n >= len(audio) - RATE * 0.25:
+            if not r or len(audio) < RATE * 0.6:
                 continue
-            paused = r.is_silent(audio[-int(RATE * 0.4):])
-            if not paused and not (live and r.device == "cuda"):
+            paused = r.is_silent(audio[-int(RATE * 0.25):])
+            if paused:
+                if r.is_silent(audio) or (last_n and r.is_silent(audio[last_n:])):
+                    continue                    # already heard everything up to this pause
+            elif not (live and r.device == "cuda") or len(audio) < RATE * 1.2 or time.time() < next_live:
                 continue
+            t0 = time.time()
+            running = {"n": len(audio), "raw": None, "done": threading.Event()}
+            if paused:
+                spec["running"] = running       # end_listen can wait for this one
             try:
-                text, lang = r.raw(audio, quick=not paused)
+                text, lang = r.raw(audio, live=not paused)
+                usable = r.final
+                running["raw"] = (text, lang)
             except Exception:
                 spec.clear()
                 continue
-            last_n = len(audio)
-            if paused:
-                spec.update(n=len(audio), raw=(text, lang))
+            finally:
+                running["done"].set()
+            took = time.time() - t0
+            next_live = time.time() + max(0.25, took)   # leave the GPU free half the time
+            if usable:
+                last_n = len(audio)
+                spec.update(n=last_n, raw=(text, lang))
             if text and rec.active:
                 if shown_lang and lang != shown_lang:
                     print(f"(switched to {LANG_NAMES.get(lang, lang)}; re-heard it all: {text!r})")
@@ -576,6 +601,8 @@ def main():
         r = model.get("r")
         if r and spec.get("raw") is not None and r.is_silent(audio[spec["n"]:]):
             early = spec["raw"]  # nothing new was said after the early transcript
+        elif r and spec.get("running") and r.is_silent(audio[spec["running"]["n"]:]):
+            early = spec["running"]  # it's being transcribed right now: don't start over
         jobs.put(("audio", audio, early))
 
     def mic_clicked():
@@ -663,6 +690,9 @@ def main():
                     while "r" not in model:
                         time.sleep(0.1)
                     t0 = time.time()
+                    if isinstance(early, dict):
+                        early["done"].wait(20)
+                        early = early["raw"]
                     text = model["r"].transcribe(payload, raw=early)
                     lang = model["r"].lang
                     print(f"(heard in {time.time() - t0:.2f}s{', early' if early is not None else ''}, "
@@ -714,7 +744,13 @@ def main():
         bar.ask_correction(heard, done)
 
     def load_model():
+        from faster_whisper.utils import download_model
         from speech import Recognizer
+        if CFG.get("whisper_device", "auto") != "cpu":
+            try:
+                download_model(CFG.get("speech_model", "large-v3"), local_files_only=True)
+            except Exception:       # first start, or an update that changed the model
+                bar.call(bar.set_state, "loading", "Downloading the speech model (3 GB, once)...")
         model["r"] = Recognizer(CFG)
         print(f"Speech model ready on the {model['r'].device.upper()}.")
         print(time.strftime("\n[%Y-%m-%d %H:%M] ") +
@@ -768,7 +804,7 @@ def main():
             {"type": "choice", "title": "Language", "hint": "Auto finds which one you speak",
              "options": [("Auto", "auto"), ("English", "en"), ("Español", "es"), ("Română", "ro")],
              "value": lang_value, "set": set_language},
-            {"type": "choice", "title": "Claude", "hint": "Fast = Haiku, Smart = Sonnet",
+            {"type": "choice", "title": "Claude", "hint": "Smart thinks longer",
              "options": [("Fast", "fast"), ("Auto", "auto"), ("Smart", "smart")],
              "value": CFG.get("claude_mode", "auto"), "set": lambda v: set_cfg("claude_mode", v)},
             {"type": "choice", "title": "Send after a pause", "hint": "hands-free mode",

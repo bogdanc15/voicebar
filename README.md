@@ -6,19 +6,19 @@ A floating voice bar at the top of your Windows screen. Click the mic, say what 
 
 Speak **English, Spanish or Romanian**. It works out which one you're speaking, shows what it hears live on the bar (e.g. `RO · deschide Spotify`), and if it realises halfway through that you switched language, it re-hears everything you said in the new one. Replies come back in the language you spoke.
 
-How it works: your mic → Whisper large-v3-turbo on your PC (offline) → an instant command, a learned shortcut, or Claude Code with [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) clicking and typing for you.
+How it works: your mic → Whisper large-v3 on your PC (offline) → an instant command, a learned shortcut, or Claude Code with [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) clicking and typing for you.
 
 ## Install
 
 1. Download **setup.exe** from the [latest release](../../releases/latest) and run it.
    Windows SmartScreen may warn about an unknown app: click **More info → Run anyway**.
 2. Press Enter to install to the default folder, or type another one.
-3. It installs what's missing (Python 3.14, the app's packages, GPU speech libraries if you have an NVIDIA card, Claude Code), downloads the speech model, adds VoiceBar to your **Desktop** and Start menu, and starts it at sign-in.
+3. It installs what's missing (Python 3.14, the app's packages, GPU speech libraries if you have an NVIDIA card, Claude Code), downloads the speech model (about 3 GB), adds VoiceBar to your **Desktop** and Start menu, and starts it at sign-in.
 4. When asked, **sign in with your Claude account** in the browser window that opens. You need a Claude Pro or Max plan (or a Claude Console account).
 
 That's it: the bar appears at the top of your screen. Run setup.exe again any time to repair the install; your settings are kept.
 
-**Requirements:** Windows 10 or 11, a microphone, and internet for setup. An NVIDIA graphics card makes speech recognition faster but isn't required.
+**Requirements:** Windows 10 or 11, a microphone, and internet for setup. An NVIDIA graphics card (about 2 GB of free video memory) makes speech recognition much faster and more accurate, especially in Romanian, but isn't required.
 
 ### Updates
 
@@ -51,14 +51,15 @@ Run `uninstall.ps1` in the VoiceBar folder (right-click → Run with PowerShell)
 3. **Early transcription** (idea from Opensky): it transcribes while you're still holding the key, so when you let go the text is usually ready at once.
 4. **Lean Claude:** VoiceBar starts Claude Code without its coding tools, default instructions or your own Claude Code settings, so each step reads ~13k tokens instead of ~79k, and it sends a list of the open windows with each request so Claude rarely needs a screenshot first.
 5. **Quick tools for Claude** (`fast_tools.py`): its own `open_app`, `switch_to`, `close_app`, `media` and `type_text` tools open apps in under a second (Windows-MCP's App tool can take 10+ s) and wait for the window to be in front before typing. "Open Calculator and work out 12 times 12" went from 52 s to 4 s.
-6. **Fast and smart models** (idea from WINDOLIVE): everyday requests go to Haiku. Multi-step ones, with "then", several "and"s or long requests, go to Sonnet, as does anything Haiku gets stuck on. Both stay running, so neither has to start up first.
+6. **Fast and smart** (idea from WINDOLIVE): both are Claude Sonnet 5.6. Everyday requests get quick answers. Multi-step ones, with "then", several "and"s or long requests (in any of the three languages), get more thinking, as does anything the quick one gets stuck on. Both stay running, so neither has to start up first. To use less of your Claude plan, set `claude_model` to `claude-haiku-5-5`.
+7. **One listen, three languages:** the sound is analysed once, in a window as long as your command instead of Whisper's usual 30 seconds. Unless the language is obvious, it's written out in all three and the version that makes the most sense wins.
 
 Ideas adapted from [Opensky](https://github.com/saadkamal/opensky), [WINDOLIVE](https://github.com/mustafabushra/WINDOLIVE) and [Skywin](https://github.com/Aditya-eng/Skywin), all MIT-licensed.
 
 ## Teaching it your words
 
 - **Right-click → Correct what it heard...** Fix the wrong words. It remembers them in `corrections.json`, and new words go into `vocabulary.txt`.
-- **`vocabulary.txt`** lists names and words to recognise, one per line. App names from your Desktop and Start menu are added automatically.
+- **`vocabulary.txt`** lists names and words to recognise, one per line. Your installed apps and Steam games are already known to Claude.
 - **`history/`** keeps the last 200 recordings with what they were heard as (or what you corrected them to).
 
 ## Settings (`config.json`)
@@ -66,13 +67,11 @@ Ideas adapted from [Opensky](https://github.com/saadkamal/opensky), [WINDOLIVE](
 | Setting | What it does |
 |---|---|
 | `talk_hotkey`, `cancel_hotkey`, `quit_hotkey`, `toggle_bar_hotkey` | Key combos |
-| `whisper_model`, `whisper_device`, `whisper_cpu_model` | Speech model (GPU `large-v3-turbo`, CPU fallback `small`) |
+| `speech_model`, `whisper_device`, `whisper_cpu_model` | Speech model (GPU `large-v3`, CPU fallback `small`) |
 | `languages` | Languages you speak: `["en", "es", "ro"]`. Fewer = slightly faster and never confused |
-| `language_stickiness` | Head start for the language you used last on short phrases (`1.5`) |
-| `language_sure` | Below this confidence, it transcribes in the top two languages and keeps the clearer one (`0.8`) |
 | `live_transcript` | Show what it hears while you talk (GPU only) |
-| `claude_model`, `claude_effort` | Fast model (`haiku`, `low`) |
-| `smart_model`, `smart_effort` | Smart model for hard requests (`sonnet`, `medium`). Set to `null` to use only the fast model |
+| `claude_model`, `claude_effort` | Quick Claude (`claude-sonnet-5-6`, `low`) |
+| `smart_model`, `smart_effort` | Claude for hard requests (`claude-sonnet-5-6`, `medium`). Set to `null` to use only the quick one |
 | `instant_commands`, `learn_shortcuts`, `early_transcription` | Turn each speed feature on or off |
 | `auto_send_after_silence` | Seconds of quiet before a hands-free command is sent (`0.8`) |
 | `voice_threshold`, `tap_to_talk` | Loudness that counts as speech; whether a quick Ctrl+Space tap starts hands-free mode |
