@@ -6,9 +6,8 @@
   words is quick. So the sound is encoded once, and the language check and the transcripts
   in each possible language all reuse that. The window is as long as the command (10 s at
   least) instead of Whisper's usual 30 s, which makes encoding about 7x faster.
-- Language ("languages" in config.json): unless it's obvious, the command is transcribed
-  in every language and the best mix of "sounds like this language" and "the words make
-  sense" wins. Detection alone heard casual Romanian as English or Russian.
+- Language ("languages" in config.json): the command is transcribed in every language and
+  the best mix of "sounds like this language" and "the words make sense" wins. Detection alone heard casual Romanian as English or Russian.
 - While you talk, each live transcript re-hears everything, so a language it got wrong at
   first is corrected, including the words already shown.
 - App names are NOT given to Whisper as hints: a long list made every test worse.
@@ -102,6 +101,27 @@ def load_corrections():
     return {}
 
 
+# Things Whisper keeps writing for casual commands, found by testing (Romanian spells English
+# words by ear). Only where the wrong version makes no sense as a command.
+FIXES = {
+    "ro": [(r"\b(?:schip|scip|skipp)\b", "skip"),
+           (r"\b(din|de pe|pe|deschi\w*|porne\w*|închide\w*)( |-)(?:st[aei]m|steem)(?:-?(ul))?\b",
+            lambda m: f"{m[1]}{m[2]}Steam" + ("-ul" if m[3] else "")),
+           (r"\bporne[sșş]te[- ]?mii\b", "pornește-mi"), (r"\bdeschide[- ]?mii\b", "deschide-mi"),
+           (r"\byoutube\.com (?=s[aă]\b)", "YouTube cum "),
+           (r"\bcap ?cot\b", "CapCut"), (r"\bopera gi[xc]s?\b", "Opera GX"),
+           (r"\bGK ?5\b", "GTA 5")],
+    "es": [(r"\bforni?te\b", "Fortnite"), (r"\broglox\b", "Roblox"), (r"\bcap ?cot\b", "CapCut")],
+    "en": [(r"\b(?:4|four) nights?\b(?= montage| video| clip|$)", "Fortnite"), (r"\bcupcut\b", "CapCut")],
+}
+
+
+def fix_common(text, lang):
+    for rx, to in FIXES.get(lang, ()):
+        text = re.sub(rx, to, text, flags=re.I)
+    return text
+
+
 def apply_corrections(text, corr):
     # longest first, whole words/phrases, case-insensitive
     for wrong in sorted(corr, key=len, reverse=True):
@@ -146,8 +166,7 @@ def learn(heard, meant):
 
 # ---- the recogniser ----------------------------------------------------------------
 class Recognizer:
-    SURE = 0.97        # detection this sure: transcribe in that language only
-    WORDS = 4.0        # weight of "the words make sense" against "sounds like this language"
+    WORDS = 8.0        # weight of "the words make sense" against "sounds like this language"
     DOUBT = -0.6       # confidence below this: listen again with a longer window
     MIN_WINDOW = 1000  # shortest window to encode, in 10 ms frames
 
@@ -235,8 +254,9 @@ class Recognizer:
             probs = {t[2:-2]: v for t, v in self.model.model.detect_language(enc)[0]}
             p = {l: max(probs.get(l, 0.0), 1e-6) for l in self.languages}
         total = sum(p.values())
-        top = max(p, key=p.get)
-        heard = self._decode(enc, [top] if p[top] / total >= self.SURE else self.languages, hint)
+        # Always all languages: it costs ~15% more than one, and even a "99% sure" detection
+        # was wrong on some short Romanian commands.
+        heard = self._decode(enc, self.languages, hint)
         best = max(heard, key=lambda l: math.log(p[l] / total) + self.WORDS * heard[l][1])
         return best, heard[best]
 
@@ -292,7 +312,7 @@ class Recognizer:
         The language is left in self.lang."""
         text, lang = raw if raw is not None else self.raw(audio)
         self.lang = lang
-        text = apply_corrections(text, load_corrections())
+        text = apply_corrections(fix_common(text, lang), load_corrections())
         self._save(self._clean_audio(audio), text)
         return text
 

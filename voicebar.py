@@ -117,6 +117,8 @@ SYSTEM_PROMPT = (
     "Writing something in Notepad, Word, etc.: open_app with new_document=true, then type_text "
     "with window set to the app, so the user's open documents are never changed (add to the "
     "document in front only if the user says so). "
+    "Playing a song, artist, genre or playlist on Spotify, in any language: always these four, so "
+    "it really starts: open_app Spotify, press ctrl+k, type_text the name, press shift+enter. "
     "Searching the web, YouTube, maps, images: web_search with the user's words as the query. "
     "Settings pages: open_app with the URI, e.g. ms-settings:bluetooth, ms-settings:network-wifi, "
     "ms-settings:display, ms-settings:sound, ms-settings:personalization-background, "
@@ -517,12 +519,12 @@ def main():
         live = CFG.get("live_transcript", True)
         last_n, shown_lang, next_live = 0, None, 0.0
         while rec.active:
-            time.sleep(0.08)
+            time.sleep(0.04)
             r = model.get("r")
             audio = rec.snapshot()
             if not r or len(audio) < RATE * 0.6:
                 continue
-            paused = r.is_silent(audio[-int(RATE * 0.25):])
+            paused = r.is_silent(audio[-int(RATE * 0.15):])
             if paused:
                 if r.is_silent(audio) or (last_n and r.is_silent(audio[last_n:])):
                     continue                    # already heard everything up to this pause
@@ -558,10 +560,26 @@ def main():
     def auto_stop():
         """Hands-free mode: send as soon as you stop talking."""
         det = SilenceDetector()
+        by_heart = CFG.get("instant_commands", True)
+        checked = None, None
+        from speech import fix_common
         t0 = time.time()
         while rec.active and listen["auto"]:
             time.sleep(0.05)
             result = det.update(rec.snapshot(), time.time() - t0)
+            if result is None and det.started and by_heart:
+                # A command it knows by heart needs no full pause: 0.35 s after "skip this
+                # song", 0.5 s after "open Spotify" (more could follow), if that transcript
+                # covers everything you said.
+                quiet, raw = time.time() - t0 - det.last_voice, spec.get("raw")
+                if quiet >= 0.35 and raw and raw[0]:
+                    if raw is not checked[0]:
+                        checked = raw, quick.kind(fix_common(*raw), raw[1])
+                    audio = rec.snapshot()
+                    r = model.get("r")
+                    if (quiet >= {"now": 0.35, "app": 0.5}.get(checked[1], 99) and r
+                            and spec.get("raw") is raw and r.is_silent(audio[spec["n"]:])):
+                        result = "send"
             if result == "send":
                 end_listen()
                 return
@@ -591,7 +609,7 @@ def main():
                 return
             listen["auto"] = False
             audio = rec.stop()
-        winsound.Beep(660, 80)
+        threading.Thread(target=winsound.Beep, args=(660, 80), daemon=True).start()
         if discard or len(audio) < RATE * 0.3:
             if not discard:
                 bar.call(bar.set_state, "idle")

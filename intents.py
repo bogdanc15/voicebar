@@ -240,6 +240,7 @@ REPLIES = {
     "mute":    {"en": "Toggled mute.", "es": "Sonido silenciado o activado.", "ro": "Am comutat sunetul."},
     "vol_up":  {"en": "Volume up.", "es": "Volumen subido.", "ro": "Am dat mai tare."},
     "vol_down": {"en": "Volume down.", "es": "Volumen bajado.", "ro": "Am dat mai încet."},
+    "vol_set": {"en": "Volume at {n}%.", "es": "Volumen al {n}%.", "ro": "Volumul e la {n}%."},
     "desktop": {"en": "Showing the desktop.", "es": "Mostrando el escritorio.", "ro": "Îți arăt desktopul."},
     "search":  {"en": "Searching {site} for {q}.", "es": "Buscando {q} en {site}.", "ro": "Caut {q} pe {site}."},
     "open":    {"en": "Opening {name}.", "es": "Abriendo {name}.", "ro": "Deschid {name}."},
@@ -434,7 +435,93 @@ def _vague(name, closing=False):
             or (closing and (n in NOT_CLOSABLE or rest in NOT_CLOSABLE)))
 
 
+# Clear ways to say each instant command. A sentence that matches nothing exactly is compared
+# with these by its letters, ignoring spaces, accents and hyphens, because that's where Whisper
+# slips: "Dumă pe Discord" = "Du-mă pe Discord", "Con la canción anterior" = "Pon la ...".
+SOUNDS = {
+    "ro": {"next": ["da skip", "da i skip", "da skip la melodia asta", "da i skip la melodia asta", "da skip la piesa asta",
+                    "schimba melodia", "poti sa mi schimbi melodia", "poti sa schimbi melodia", "urmatoarea melodie",
+                    "baga urmatoarea melodie", "pune urmatoarea melodie", "treci la urmatoarea melodie", "urmatoarea piesa"],
+           "prev": ["pune piesa de dinainte", "mai da mi o data piesa de dinainte", "melodia anterioara",
+                    "pune melodia de dinainte", "pune melodia anterioara"],
+           "pause": ["pune pauza", "pune pe pauza", "pune pe pauza muzica", "opreste muzica", "opreste melodia"],
+           "play": ["da drumul la muzica", "porneste muzica", "pune muzica"],
+           "vol_up": ["da mai tare", "da l mai tare", "da mai tare muzica", "da volumul mai tare"],
+           "vol_down": ["da mai incet", "da l mai incet", "da l mai incet putin", "da volumul mai incet", "lasa mai incet"],
+           "desktop": ["arata mi desktopul"],
+           "app": ["deschide {}", "deschide mi {}", "porneste {}", "porneste mi {}", "poti sa deschizi {}",
+                   "poti sa pornesti {}", "inchide {}", "poti sa inchizi {}", "du ma pe {}"]},
+    "es": {"next": ["pasa esta cancion", "pasa la cancion", "salta esta cancion", "siguiente cancion", "quitame esta cancion",
+                    "cambia la cancion", "cambiame la cancion", "pon la siguiente cancion", "salta a la siguiente cancion"],
+           "prev": ["pon la cancion anterior", "vuelve a la cancion anterior", "la cancion anterior"],
+           "pause": ["pon la musica en pausa", "para la musica", "pausa la musica", "pon pausa"],
+           "play": ["pon la musica", "reproduce la musica"],
+           "vol_up": ["sube el volumen", "sube un poco el volumen", "sube el volumen un poco"],
+           "vol_down": ["baja el volumen", "baja un poco el volumen", "baja el volumen un poco"],
+           "desktop": ["ensename el escritorio", "muestrame el escritorio"],
+           "app": ["abre {}", "abreme {}", "ponme {}", "puedes abrir {}", "cierra {}", "puedes cerrar {}", "llevame a {}"]},
+    "en": {"next": ["skip this song", "skip the song", "skip this one", "next song", "can you skip this song", "change the song"],
+           "prev": ["go back to the previous song", "previous song", "play the previous song"],
+           "pause": ["pause the music", "stop the music", "pause the song"], "play": ["play the music", "resume the music"],
+           "vol_up": ["turn it up", "turn it up a bit", "turn the volume up", "turn it up a little"],
+           "vol_down": ["turn it down", "turn it down a bit", "turn it down a little", "turn the volume down"],
+           "desktop": ["show me my desktop", "show me the desktop"],
+           "app": ["open {}", "can you open {}", "open {} for me", "start {}", "can you start {}", "close {}",
+                   "can you close {}", "switch to {}", "go to {}"]},
+}
+_ACTION = {"inchi": "close", "poti sa inchi": "close", "cierr": "close", "puedes cerr": "close",
+           "close": "close", "can you close": "close"}
+
+
+_VOL_SET = re.compile(r"(?=.*\bvolum(?:e|en|ul)?\b)(?!.*\b(?:spotify|discord|youtube)\b).*\b(?:to|at|la|al|pe) "
+                      r"(?P<n>\d{1,3}) ?(?:%|percent|por ciento|la suta|procente)?")
+
+
+def _volume_level(low):
+    """"volume to 50%", "dă volumul la 50" -> 50; "up by 10%" and app volumes -> None."""
+    m = _VOL_SET.fullmatch(low)
+    return int(m["n"]) if m and int(m["n"]) <= 100 else None
+
+
 class Intents:
+    def nearest(self, text, lang, sure=0.88, margin=0.05):
+        """The clear command that `text` sounds almost exactly like, or None. The runner-up
+        that would do something else must be clearly further off ("oprește" / "pornește")."""
+        if lang not in SOUNDS or len(text.split()) > 9:
+            return None
+        heard = _norm(_strip(text, lang)).replace(" ", "")
+        if len(heard) < 8:
+            return None
+        best, second, seen = (0.0, None, None), 0.0, difflib.SequenceMatcher(autojunk=False)
+        seen.set_seq2(heard)
+
+        def consider(phrase, does):
+            nonlocal best, second
+            seen.set_seq1(phrase.replace(" ", ""))
+            if seen.real_quick_ratio() < 0.8 or seen.quick_ratio() < 0.8:
+                return
+            r = seen.ratio()
+            if r > best[0]:
+                if best[2] != does:
+                    second = max(second, best[0])
+                best = (r, phrase, does)
+            elif does != best[2]:
+                second = max(second, r)
+
+        names = [n for n in dict.fromkeys(list(self.apps) + list(SITES)) if 3 < len(n) < 30]
+        for key, phrases in SOUNDS[lang].items():
+            for ph in phrases:
+                if key != "app":
+                    consider(ph, key)
+                    continue
+                does = next((v for k, v in _ACTION.items() if ph.startswith(k)), "open")
+                for n in names:
+                    consider(ph.format(n), (does, n))
+        if best[0] < sure or best[0] - second < margin:
+            return None
+        # "volume up to 50%" isn't "volume up": numbers must be part of the command
+        return best[1] if re.findall(r"\d+", text) == re.findall(r"\d+", best[1]) else None
+
     def __init__(self):
         self.apps = {**{_norm(n): u for n, u in steam_games().items()}, **_shortcuts()}
 
@@ -500,10 +587,12 @@ class Intents:
             reply = self._handle(text, try_lang, lang)
             if reply:
                 return reply
-        return None
+        clear = self.nearest(text, lang)
+        return self._handle(clear, lang, lang) if clear else None
 
-    def _handle(self, text, ln, reply_lang):
-        say = lambda key, **kw: REPLIES[key][reply_lang].format(**kw)
+    def _parse(self, text, ln):
+        """(text, folded text, site said first, without "on Spotify", without the app name),
+        or None when it's several steps or too complex for an instant command."""
         c = _C[ln]
         t = _strip(text, ln)
         low = fold(t)
@@ -513,15 +602,45 @@ class Intents:
             t = _strip(t[m.end():], ln)
             low = fold(t)
         if not low or len(low.split()) > 9 or c["multi"].search(low):
-            return None  # several steps or too complex: let Claude do it
+            return None  # let Claude do it
         site_first = None
         m = _SITE_FIRST.match(low)   # "Spotify, pause" (the comma is gone by now)
         if m and m.end() < len(low):
             site_first = m.group(1)
             t, low = t[m.end():].strip(), low[m.end():].strip()
-
         bare = _APP_SUFFIX.sub("", low)        # "skip the song on Spotify"
-        bare_obj = _APP_OBJ.sub("", bare)      # "pause Spotify"
+        return t, low, site_first, bare, _APP_OBJ.sub("", bare)      # "pause Spotify"
+
+    def kind(self, text, lang="en"):
+        """What handle() would do, without doing it: "now" (music, volume, desktop: nothing
+        more can follow), "app" (open, close or go to an app that's really there), or None."""
+        for ln in [lang] + [x for x in L if x != lang]:
+            c, parsed = _C[ln], self._parse(text, ln)
+            if not parsed or " " not in parsed[1]:      # one word ("pune...") may go on
+                continue
+            t, low, _, bare, bare_obj = parsed
+            if (any(c[k].fullmatch(bare) or (k != "play" and c[k].fullmatch(bare_obj))
+                    for k in ("pause", "play", "next", "prev", "mute"))
+                    or any(c[k].fullmatch(bare) for k in ("vol_up", "vol_down"))
+                    or c["desktop"].fullmatch(low) or _volume_level(low) is not None):
+                return "now"
+            for k in ("close", "switch", "open"):
+                m = c[k].fullmatch(low)
+                if m:
+                    name = t[m.start("name"):m.end("name")].strip(" .")
+                    if not _vague(name, closing=(k == "close")) and any(
+                            self.find_app(v) or _norm(v) in SITES or _windows_matching(v)
+                            for v in _variants(name)):
+                        return "app"
+                    break
+        return None
+
+    def _handle(self, text, ln, reply_lang):
+        say = lambda key, **kw: REPLIES[key][reply_lang].format(**kw)
+        c, parsed = _C[ln], self._parse(text, ln)
+        if not parsed:
+            return None
+        t, low, site_first, bare, bare_obj = parsed
         for key in ("pause", "play", "next", "prev", "mute"):
             if c[key].fullmatch(bare) or (key != "play" and c[key].fullmatch(bare_obj)):
                 keyboard.send(MEDIA_KEYS[key])
@@ -531,6 +650,13 @@ class Intents:
                 for _ in range(5):
                     keyboard.send("volume up" if key == "vol_up" else "volume down")
                 return say(key)
+        level = _volume_level(low)
+        if level is not None:
+            for _ in range(50):                      # each key press is 2%
+                keyboard.send("volume down")
+            for _ in range(round(level / 2)):
+                keyboard.send("volume up")
+            return say("vol_set", n=level)
         if c["desktop"].fullmatch(low):
             keyboard.send("windows+d")
             return say("desktop")
