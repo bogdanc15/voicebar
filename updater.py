@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 APP_FILE = HERE / "app.json"
 # Never overwritten by an update: they belong to the person using the app.
 KEEP = {".venv", "history", "config.json", "vocabulary.txt", "corrections.json", "learned.json",
-        "voicebar.log", "mcp.json", ".git"}
+        "voicebar.log", "mcp.json", ".git", "models", "python", "uv.exe", "VoiceBar.exe"}
 
 
 def app_info():
@@ -90,7 +90,10 @@ def apply(rel, log=print):
         if new_reqs != old_reqs:
             log("Installing new packages for the update...")
             py = HERE / ".venv" / "Scripts" / "python.exe"
-            subprocess.run([str(py), "-m", "pip", "install", "-r", str(HERE / "requirements.txt"),
+            uv = HERE / "uv.exe"
+            subprocess.run([str(uv), "pip", "install", "--python", str(py), "-r", str(HERE / "requirements.txt")]
+                           if uv.exists() else
+                           [str(py), "-m", "pip", "install", "-r", str(HERE / "requirements.txt"),
                             "--quiet", "--disable-pip-version-check"],
                            creationflags=subprocess.CREATE_NO_WINDOW, check=True)
     return app_info()["version"]

@@ -65,7 +65,7 @@ os.environ["ENABLE_TOOL_SEARCH"] = "false"
 
 
 SETTINGS_KEYS = ("languages", "claude_mode", "auto_send_after_silence", "live_transcript",
-                 "instant_commands", "learn_shortcuts", "show_in")
+                 "instant_commands", "learn_shortcuts", "show_in", "cpu_turbo")
 
 
 def save_settings():
@@ -780,19 +780,41 @@ def main():
         bar.ask_correction(heard, done)
 
     def load_model():
-        from faster_whisper.utils import download_model
         from speech import Recognizer
-        if CFG.get("whisper_device", "auto") != "cpu":
-            try:
-                download_model(CFG.get("speech_model", "large-v3"), local_files_only=True)
-            except Exception:       # first start, or an update that changed the model
-                bar.call(bar.set_state, "loading", "Downloading the speech model (3 GB, once)...")
-        model["r"] = Recognizer(CFG)
-        print(f"Speech model ready on the {model['r'].device.upper()}.")
+        model["r"] = r = Recognizer(CFG)
+        print(f"Speech model ready on the {r.device.upper()}.")
         print(time.strftime("\n[%Y-%m-%d %H:%M] ") +
               f"Ready. Hold {talk.upper()} or click the mic to speak.")
         bar.call(bar.set_state, "idle")
         winsound.Beep(523, 90); winsound.Beep(784, 120)  # "ready" chime
+        if r.better:                    # usable now; the best model comes in the background
+            threading.Thread(target=upgrade_model, args=(r,), daemon=True).start()
+
+    def upgrade_model(r):
+        name, device = r.better
+        print(f"Getting a better speech model in the background ('{name}')...")
+        speech_state["text"] = "Getting better..."
+
+        def progress(done):
+            speech_state["text"] = f"Getting better: {done:.0%}"
+        for wait in (60, 300, 1800, None):
+            try:
+                got = r.upgrade(progress)
+                break
+            except Exception as e:
+                print(f"The better speech model isn't here yet: {e}")
+                if wait is None:
+                    speech_state["text"] = "Good (couldn't get the best one)"
+                    return
+                time.sleep(wait)
+        if device == "cpu":
+            CFG["cpu_turbo"] = bool(got)
+            save_settings()
+        speech_state["text"] = ""
+        print(f"Now using speech model '{got}' on the {r.device.upper()}." if got else
+              "This PC is too slow for the bigger speech model; keeping the small one.")
+
+    speech_state = {"text": ""}
 
     # ---- settings panel (hover over the bar) --------------------------------------
     ALL_LANGS = ["en", "es", "ro", "fr"]
@@ -855,6 +877,8 @@ def main():
              "value": CFG.get("show_in", "tray"), "set": set_show_in},
             {"type": "toggle", "title": "Open at login", "sub": "Start VoiceBar when you sign in",
              "value": STARTUP_LINK.exists(), "set": set_login},
+            {"type": "info", "title": "Hearing",
+             "value": speech_state["text"] or ("Best" if model.get("r") and model["r"].device == "cuda" else "Good")},
             {"type": "info", "title": "Talk shortcut",
              "value": CFG.get("talk_hotkey", "ctrl+space").replace("+", " + ").title()},
             {"type": "footer", "text": f"VoiceBar {version}", "link": "Check for updates",

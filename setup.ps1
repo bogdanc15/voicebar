@@ -1,5 +1,6 @@
 # VoiceBar setup: run once, or again to repair.
-# setup.exe downloads VoiceBar and runs this; you can also double-click "Setup VoiceBar.bat".
+# For a copy from git: double-click "Setup VoiceBar.bat". Everyone else uses VoiceBar.exe
+# (installer\Launcher.cs), which is quicker and needs no Python on the PC.
 # It installs what's missing (Python 3.14, the app's packages, GPU speech libraries if you
 # have an NVIDIA card, Claude Code), connects your Claude account, downloads the speech
 # model, creates the shortcuts and starts VoiceBar.
@@ -80,11 +81,8 @@ try {
     }
     Write-Host 'Signed in to Claude.'
 
-    # 4. Windows-MCP and the speech model (downloaded once) -----------------------------
-    Step 'Downloading Windows-MCP (lets Claude click and type on your PC)'
-    cmd /c "`".venv\Scripts\uvx.exe`" windows-mcp --help >nul 2>nul"
-    if ($LASTEXITCODE -ne 0) { throw 'Could not download Windows-MCP. Check your internet connection and run setup again.' }
-    Step 'Downloading the speech model (first time: 1-3 GB, a few minutes)'
+    # 4. A small speech model to start with; VoiceBar gets the best one while you use it --------
+    Step 'Downloading a small speech model (about 480 MB)'
     Run .venv\Scripts\python.exe -c "import json; from speech import Recognizer; r = Recognizer(json.load(open('config.json', encoding='utf-8-sig'))); print('Speech model ready on the', r.device.upper())"
 
     # 5. Shortcuts and start ------------------------------------------------------------------

@@ -10,13 +10,14 @@ How it works: your mic → Whisper large-v3 on your PC (offline) → an instant 
 
 ## Install
 
-1. Download **setup.exe** from the [latest release](../../releases/latest) and run it.
+1. Download **VoiceBar.exe** from the [latest release](../../releases/latest) and run it.
    Windows SmartScreen may warn about an unknown app: click **More info → Run anyway**.
-2. Press Enter to install to the default folder, or type another one.
-3. It installs what's missing (Python 3.14, the app's packages, GPU speech libraries if you have an NVIDIA card, Claude Code), downloads the speech model (about 3 GB), adds VoiceBar to your **Desktop** and Start menu, and starts it at sign-in.
-4. When asked, **sign in with your Claude account** in the browser window that opens. You need a Claude Pro or Max plan (or a Claude Console account).
+2. Click **Install**. It gets the app, a small speech model and Claude Code at the same time, about 620 MB (850 MB if you don't have Claude Code yet). If the connection drops, it carries on where it stopped.
+3. Click **Connect Claude** and approve it in your browser. You need a Claude Pro or Max plan (or a Claude Console account).
 
-That's it: the bar appears at the top of your screen. Run setup.exe again any time to repair the install; your settings are kept.
+That's it: the bar appears at the top of your screen, and starts with Windows. The full speech model for your PC then downloads **while you already use VoiceBar** and takes over by itself; the settings panel shows how far it is. Nothing else on your PC is changed: VoiceBar has its own private Python in its folder.
+
+Open VoiceBar from the Desktop any time to start, stop, repair or uninstall it. Repairing keeps your settings.
 
 **Requirements:** Windows 10 or 11, a microphone, and internet for setup. An NVIDIA graphics card (about 2 GB of free video memory) makes speech recognition much faster and more accurate, especially in Romanian, but isn't required.
 
@@ -26,7 +27,7 @@ VoiceBar updates itself. It checks GitHub for a new release a minute after it st
 
 ### Uninstall
 
-Run `uninstall.ps1` in the VoiceBar folder (right-click → Run with PowerShell). It removes the shortcuts and, if you agree, the folder. Claude Code and Python are left alone.
+Open VoiceBar from the Desktop and click **Uninstall**. It removes the shortcuts and VoiceBar's folder, including your recordings. Claude Code and your sign-in are left alone.
 
 ## Use
 
@@ -84,7 +85,7 @@ apps: capcut
 | Setting | What it does |
 |---|---|
 | `talk_hotkey`, `cancel_hotkey`, `quit_hotkey`, `toggle_bar_hotkey` | Key combos |
-| `speech_model`, `whisper_device`, `whisper_cpu_model` | Speech model (GPU `large-v3`, CPU fallback `small`) |
+| `speech_model`, `whisper_device`, `whisper_cpu_model` | Speech model (NVIDIA card: `large-v3`; without one: `small`, then `large-v3-turbo` if the PC is quick enough) |
 | `languages` | Languages you speak: `["en", "es", "ro", "fr"]`. Fewer = slightly faster and never confused |
 | `live_transcript` | Show what it hears while you talk (GPU only) |
 | `claude_model`, `claude_effort` | Quick Claude (`claude-sonnet-5-6`, `low`) |
@@ -104,8 +105,8 @@ Claude acts without asking for confirmation, so it's told never to type password
 
 1. Change the code, bump `"version"` in `app.json` (e.g. `1.1.0`), commit and push.
 2. Build the installer: `powershell -File installer\build.ps1`.
-3. Publish a release tagged with that version, with setup.exe attached:
-   `gh release create v1.1.0 installer\setup.exe --title "VoiceBar 1.1.0" --notes "What changed"`
+3. Publish a release tagged with that version, with VoiceBar.exe attached:
+   `gh release create v1.1.0 installer\VoiceBar.exe --title "VoiceBar 1.1.0" --notes "What changed"`
 
 Everyone's VoiceBar picks up the release within a few hours.
 

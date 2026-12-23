@@ -104,7 +104,7 @@ def load_corrections():
 # Things Whisper keeps writing for casual commands, found by testing (Romanian spells English
 # words by ear). Only where the wrong version makes no sense as a command.
 FIXES = {
-    "ro": [(r"\bpot spune(?= (?:pe )?\w+(?: \w+)?\W*$)", "poți să pornești"),
+    "ro": [(r"\bpot spune(?:-o)?(?= (?:pe )?\w+(?: \w+)?\W*$)", "poți să pornești"),
            (r"\b(?:schip|scip|skipp)\b", "skip"),
            (r"\b(din|de pe|pe|deschi\w*|porne\w*|închide\w*)( |-)(?:st[aei]m|steem)(?:-?(ul))?\b",
             lambda m: f"{m[1]}{m[2]}Steam" + ("-ul" if m[3] else "")),
@@ -184,23 +184,68 @@ class Recognizer:
         self.model, self.device = self._load()
 
     def _load(self):
-        from faster_whisper import WhisperModel
-        if self.cfg.get("whisper_device", "auto") != "cpu":
-            name = self.cfg.get("speech_model", "large-v3")
-            try:
-                _add_cuda_dlls()
-                print(f"Loading speech model '{name}' on the GPU (first run downloads it)...")
-                self._use(WhisperModel(name, device="cuda", compute_type="int8_float16"))
-                self._read(np.zeros((128, 100), np.float32), self.MIN_WINDOW)  # check CUDA, warm up
-                return self.model, "cuda"
-            except Exception as e:
-                print(f"GPU speech failed ({e}); using the CPU instead.")
-        cpu_name = self.cfg.get("whisper_cpu_model", "small")
-        if cpu_name.endswith(".en") and self.languages != ["en"]:
-            cpu_name = cpu_name[:-3]  # English-only models can't do Spanish or Romanian
-        print(f"Loading speech model '{cpu_name}' on the CPU...")
-        self._use(WhisperModel(cpu_name, device="cpu", compute_type="int8"))
+        """The best model that's already on this PC. self.better is set to (model, device) if
+        this PC can do better once something is downloaded: see upgrade()."""
+        import packs
+        best, turbo = self.cfg.get("speech_model", "large-v3"), "large-v3-turbo"
+        small = self.cfg.get("whisper_cpu_model", "small")
+        if small.endswith(".en") and self.languages != ["en"]:
+            small = small[:-3]           # English-only models can't do Spanish or Romanian
+        self.better = None
+        gpu = self.cfg.get("whisper_device", "auto") != "cpu" and packs.nvidia_memory() >= 3500
+        if gpu and packs.gpu_libraries():
+            for name in dict.fromkeys((best, turbo, small)):
+                path = packs.local(name)
+                if path:
+                    try:
+                        self._use(self._open(path, "cuda"))
+                        print(f"Speech model '{name}' is on the graphics card.")
+                        self.better = None if name == best else (best, "cuda")
+                        return self.model, "cuda"
+                    except Exception as e:
+                        print(f"GPU speech failed ({e}); using the processor instead.")
+                        gpu = False
+                        break
+        self.better = (best, "cuda") if gpu else None if self.cfg.get("cpu_turbo") is False else (turbo, "cpu")
+        name = turbo if self.cfg.get("cpu_turbo") and packs.local(turbo) else small
+        self._use(self._open(packs.ensure(name), "cpu"))
+        print(f"Speech model '{name}' is on the processor.")
+        if name == turbo and not gpu:
+            self.better = None
         return self.model, "cpu"
+
+    def _open(self, path, device):
+        """Load a model and try it once, so a broken setup shows here and not on a command."""
+        import ctranslate2
+        from faster_whisper import WhisperModel
+        if device == "cuda":
+            _add_cuda_dlls()
+        model = WhisperModel(path, device=device, compute_type="int8_float16" if device == "cuda" else "int8",
+                             cpu_threads=max(4, min(8, (os.cpu_count() or 8) // 2)))
+        trial = Recognizer.__new__(Recognizer)
+        trial.languages, trial.lang = self.languages, self.lang
+        trial._use(model)
+        trial._read(np.zeros((model.model.n_mels, 100), np.float32), self.MIN_WINDOW)
+        t = time.time()                  # the slow part, for upgrade() to judge this PC by
+        model.model.encode(ctranslate2.StorageView.from_array(np.zeros((1, model.model.n_mels, self.MIN_WINDOW), np.float32)))
+        self.trial_seconds = time.time() - t
+        return model
+
+    def upgrade(self, progress=None):
+        """Download what self.better needs, then switch to it between two commands.
+        Returns the model's name, or None if this PC is too slow for it."""
+        import packs
+        name, device = self.better
+        if device == "cuda":
+            packs.install_gpu_libraries()
+        model = self._open(packs.ensure(name, progress), device)
+        if device == "cpu" and self.trial_seconds > 2.2:        # + ~0.4 s to write it out
+            self.better = None
+            return None
+        with self.lock:
+            self._use(model)
+            self.device, self.better = device, None
+        return name
 
     def _use(self, model):
         from faster_whisper.vad import VadOptions

@@ -10,3 +10,9 @@ __pycache__/
 *.pyc
 # Built installer: published as a release download instead
 installer/setup.exe
+installer/VoiceBar.exe
+# Downloaded on each PC
+models/
+python/
+uv.exe
+VoiceBar.exe
