@@ -563,6 +563,8 @@ def main():
     last_fast = {"text": None}      # the last request done without Claude (for "that's wrong")
     spec = {}                       # early transcript made while you were still talking
     quick = Intents()
+    import combos
+    combos.files.refresh()          # in the background, for "open the file budget"
     skills = load_skills()
     memory = Learned(quick)
     talk, cancel = CFG["talk_hotkey"], CFG["cancel_hotkey"]
