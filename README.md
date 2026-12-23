@@ -12,7 +12,7 @@ How it works: your mic → Whisper large-v3 on your PC (offline) → an instant 
 
 1. Download **VoiceBar.exe** from the [latest release](../../releases/latest) and run it.
    Windows SmartScreen may warn about an unknown app: click **More info → Run anyway**.
-2. Click **Install**. It gets the app, a small speech model and Claude Code at the same time, about 620 MB (850 MB if you don't have Claude Code yet). If the connection drops, it carries on where it stopped.
+2. Click **Install**. It gets the app, a small speech model and Claude Code at the same time, about 640 MB (870 MB if you don't have Claude Code yet). If the connection drops, it carries on where it stopped.
 3. Click **Connect Claude** and approve it in your browser. You need a Claude Pro or Max plan (or a Claude Console account).
 
 That's it: the bar appears at the top of your screen, and starts with Windows. The full speech model for your PC then downloads **while you already use VoiceBar** and takes over by itself; the settings panel shows how far it is. Nothing else on your PC is changed: VoiceBar has its own private Python in its folder.

@@ -79,6 +79,7 @@ class Installer
     public readonly string Dir;
     public string LocalSource;                      // for tests: install this folder instead of the release
     public readonly Lane App = new Lane(), Ears = new Lane(), Brain = new Lane();
+    readonly ManualResetEvent helper = new ManualResetEvent(false);
     readonly CancellationTokenSource stop = new CancellationTokenSource();
 
     public Installer(string dir) { Dir = dir; }
@@ -98,12 +99,13 @@ class Installer
     {
         string tmp = In("setup-files");
         Directory.CreateDirectory(tmp);
-        Task uv = Task.Run(() => {
+        App.Note = Text.Get("packages");
+        Task uv = Task.Run(() => { try {
             if (File.Exists(In("uv.exe"))) return;
             string z = Path.Combine(tmp, "uv.zip");
-            Download("https://github.com/astral-sh/uv/releases/download/" + UvVersion + "/uv-x86_64-pc-windows-msvc.zip", z, 15809813, UvHash, null);
+            Download("https://github.com/astral-sh/uv/releases/download/" + UvVersion + "/uv-x86_64-pc-windows-msvc.zip", z, 15809813, UvHash, have => App.Share = 0.12 * have / 15809813);
             using (var zip = ZipFile.OpenRead(z)) zip.Entries.First(e => e.Name == "uv.exe").ExtractToFile(In("uv.exe"), true);
-        });
+        } finally { helper.Set(); } });
         string src = LocalSource;
         if (src == null)
         {
@@ -120,19 +122,25 @@ class Installer
         }
         Copy(src, Dir, true);
         uv.Wait();
-        App.Share = 0.12; App.Note = Text.Get("packages");
-        var env = new Dictionary<string, string> { { "UV_PYTHON_INSTALL_DIR", In("python") }, { "UV_LINK_MODE", "hardlink" }, { "UV_NO_PROGRESS", "1" } };
+        App.Share = 0.12;
+        string cache = Path.Combine(tmp, "cache");
+        var env = new Dictionary<string, string> { { "UV_PYTHON_INSTALL_DIR", In("python") }, { "UV_CACHE_DIR", cache }, { "UV_LINK_MODE", "hardlink" }, { "UV_NO_PROGRESS", "1" } };
         if (!File.Exists(In(".venv", "Scripts", "python.exe")))
-            Must(Exec(In("uv.exe"), "venv --python 3.14 --managed-python \"" + In(".venv") + "\"", env));
+            using (Follow(In("python"), 66e6, 0.12, 0.35)) Must(Exec(In("uv.exe"), "venv --python 3.14 --managed-python \"" + In(".venv") + "\"", env));
         App.Share = 0.35;
-        // No total is known for the packages, so the bar follows how much has arrived on disk.
-        using (var t = new Timer(_ => { try { App.Share = Math.Min(0.97, 0.35 + 0.62 * Size(In(".venv")) / 330e6); } catch { } }, null, 700, 700))
+        using (Follow(cache, 300e6, 0.35, 0.97))
             Must(Exec(In("uv.exe"), "pip install --python \"" + In(".venv", "Scripts", "python.exe") + "\" -r \"" + In("requirements.txt") + "\"", env));
         try { Directory.Delete(tmp, true); } catch { }
         string me = Process.GetCurrentProcess().MainModule.FileName;
         if (!string.Equals(me, In("VoiceBar.exe"), StringComparison.OrdinalIgnoreCase))
             try { File.Copy(me, In("VoiceBar.exe"), true); } catch (IOException) { }      // the installed one is open: keep it
         Finish(App);
+    }
+
+    // uv gives no total, so the bar follows how much has arrived on disk.
+    Timer Follow(string dir, double size, double from, double to)
+    {
+        return new Timer(_ => { try { App.Share = Math.Max(App.Share, Math.Min(to, from + (to - from) * Size(dir) / size)); } catch { } }, null, 500, 700);
     }
 
     // ---- lane 2: a small speech model to start with -------------------------------------------
@@ -142,6 +150,7 @@ class Installer
         Directory.CreateDirectory(d);
         if (!File.Exists(Path.Combine(d, "ready")))
         {
+            helper.WaitOne(20000);       // the small helper first, or this big file takes all its bandwidth
             foreach (string f in new[] { "config.json", "tokenizer.json", "vocabulary.txt" }) Download(Small + f, Path.Combine(d, f), 0, null, null);
             Download(Small + "model.bin", Path.Combine(d, "model.bin"), SmallSize, SmallHash, have => {
                 Ears.Share = 0.99 * have / SmallSize; Ears.Note = have / 1000000 + " / " + SmallSize / 1000000 + " MB"; });
@@ -218,7 +227,7 @@ class Installer
     // ---- helpers ---------------------------------------------------------------------------------
     static void Finish(Lane l) { l.Share = 1; l.Note = Text.Get("done"); l.Done = true; }
     static WebClient Web() { var w = new WebClient(); w.Headers.Add("User-Agent", "VoiceBar-setup"); return w; }
-    static double Size(string dir) { return new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => (double)f.Length); }
+    static double Size(string dir) { return new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => { try { return (double)f.Length; } catch (IOException) { return 0; } }); }
 
     void Download(string url, string dest, long size, string sha, Action<long> progress)
     {
@@ -441,7 +450,7 @@ class Launcher : Window
 
     public void State(string s, string detail)
     {
-        if (s == "fresh") Show(s, Text.Get("tag"), Text.Get("size", Installer.ClaudePath() == null ? 850 : 620), Text.Get("install"), "note");
+        if (s == "fresh") Show(s, Text.Get("tag"), Text.Get("size", Installer.ClaudePath() == null ? 870 : 640), Text.Get("install"), "note");
         if (s == "installing") Show(s, Text.Get("tag"), "", "", "note");
         if (s == "signin") Show(s, Text.Get("signin"), Text.Get("signin2"), Text.Get("signin"), "note");
         if (s == "signing") Show(s, Text.Get("signin"), Text.Get("signing"), "", "trouble");
