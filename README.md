@@ -4,7 +4,7 @@ A floating voice bar at the top of your Windows screen. Click the mic, say what 
 
 > Unofficial project. Not made by, affiliated with or endorsed by Anthropic.
 
-Speak **English, Spanish or Romanian**. It works out which one you're speaking, shows what it hears live on the bar (e.g. `RO · deschide Spotify`), and if it realises halfway through that you switched language, it re-hears everything you said in the new one. Replies come back in the language you spoke.
+Speak **English, Spanish, Romanian or French**. It works out which one you're speaking, shows what it hears live on the bar (e.g. `RO · deschide Spotify`), and if it realises halfway through that you switched language, it re-hears everything you said in the new one. Replies come back in the language you spoke.
 
 How it works: your mic → Whisper large-v3 on your PC (offline) → an instant command, a learned shortcut, or Claude Code with [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) clicking and typing for you.
 
@@ -40,7 +40,7 @@ Run `uninstall.ps1` in the VoiceBar folder (right-click → Run with PowerShell)
 
 ## How it gets fast
 
-1. **Instant commands** run on your PC in under a second, with no Claude call, in all three languages ("skip this song", "pasa la canción", "dă skip"):
+1. **Instant commands** run on your PC in under a second, with no Claude call, in all four languages ("skip this song", "pasa la canción", "dă skip", "passe cette chanson"):
    - open, close or switch to an app or website
    - search YouTube or Google
    - pause, play, next or previous song, mute, volume (also "volume to 50%")
@@ -51,8 +51,8 @@ Run `uninstall.ps1` in the VoiceBar folder (right-click → Run with PowerShell)
 3. **Early transcription** (idea from Opensky): it transcribes while you're still holding the key, so when you let go the text is usually ready at once.
 4. **Lean Claude:** VoiceBar starts Claude Code without its coding tools, default instructions or your own Claude Code settings, so each step reads ~13k tokens instead of ~79k, and it sends a list of the open windows with each request so Claude rarely needs a screenshot first.
 5. **Quick tools for Claude** (`fast_tools.py`): its own `open_app`, `switch_to`, `close_app`, `media` and `type_text` tools open apps in under a second (Windows-MCP's App tool can take 10+ s) and wait for the window to be in front before typing. "Open Calculator and work out 12 times 12" went from 52 s to 4 s.
-6. **Fast and smart** (idea from WINDOLIVE): both are Claude Sonnet 5.6. Everyday requests get quick answers. Multi-step ones, with "then", several "and"s or long requests (in any of the three languages), get more thinking, as does anything the quick one gets stuck on. Both stay running, so neither has to start up first. To use less of your Claude plan, set `claude_model` to `claude-haiku-5-5`.
-7. **One listen, three languages:** the sound is analysed once, in a window as long as your command instead of Whisper's usual 30 seconds. Then it's written out in all three languages and the version that makes the most sense wins.
+6. **Fast and smart** (idea from WINDOLIVE): both are Claude Sonnet 5.6. Everyday requests get quick answers. Multi-step ones, with "then", several "and"s or long requests (in any of the four languages), get more thinking, as does anything the quick one gets stuck on. Both stay running, so neither has to start up first. To use less of your Claude plan, set `claude_model` to `claude-haiku-5-5`.
+7. **One listen, four languages:** the sound is analysed once, in a window as long as your command instead of Whisper's usual 30 seconds. Then it's written out in all four languages and the version that makes the most sense wins.
 8. **No needless waiting:** commands it knows by heart are sent 0.35-0.5 s after you stop talking instead of 0.8 s.
 9. **Sounds-like matching:** "Dumă pe Discord" or "Con la canción anterior" still does what you meant.
 
@@ -70,7 +70,7 @@ Ideas adapted from [Opensky](https://github.com/saadkamal/opensky), [WINDOLIVE](
 |---|---|
 | `talk_hotkey`, `cancel_hotkey`, `quit_hotkey`, `toggle_bar_hotkey` | Key combos |
 | `speech_model`, `whisper_device`, `whisper_cpu_model` | Speech model (GPU `large-v3`, CPU fallback `small`) |
-| `languages` | Languages you speak: `["en", "es", "ro"]`. Fewer = slightly faster and never confused |
+| `languages` | Languages you speak: `["en", "es", "ro", "fr"]`. Fewer = slightly faster and never confused |
 | `live_transcript` | Show what it hears while you talk (GPU only) |
 | `claude_model`, `claude_effort` | Quick Claude (`claude-sonnet-5-6`, `low`) |
 | `smart_model`, `smart_effort` | Claude for hard requests (`claude-sonnet-5-6`, `medium`). Set to `null` to use only the quick one |

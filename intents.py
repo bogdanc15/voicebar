@@ -1,5 +1,5 @@
 """Instant commands: simple requests handled on the PC directly, without asking Claude,
-in English, Spanish and Romanian (accents, hyphens and Whisper's punctuation optional).
+in English, Spanish, Romanian and French (accents, hyphens and Whisper's punctuation optional).
 
 Covered (anything else goes to Claude):
   open / close / switch to an app or website   "open Spotify", "ábreme Discord", "deschide-mi Discordul"
@@ -42,7 +42,7 @@ def fold(s):
 # Written without accents and with spaces instead of hyphens: the input is folded and
 # "deschide-mi" / "dă-i" / "Steam-ul" arrive as "deschide mi" / "da i" / "Steam ul".
 APPS_MEDIA = r"(?:spotify|youtube(?: music)?|the music app|music app)(?: ?ul)?"
-APP_SUFFIX = rf"(?: (?:on|in|from|pe|de pe|din|la|en|de|del) {APPS_MEDIA})?"   # "skip the song on Spotify"
+APP_SUFFIX = rf"(?: (?:on|in|from|pe|de pe|din|la|en|de|del|sur|dans) {APPS_MEDIA})?"   # "skip the song on Spotify"
 APP_OBJ = rf"(?: {APPS_MEDIA})?"                                             # "pause Spotify"
 
 # English
@@ -66,6 +66,12 @@ LA_RO = r"(?: la (?:muzica|melodie|volum|boxe))?"
 BIT_RO = r"(?: (?:putin|un pic|nitel|mult|de tot))?"
 SV_RO = r"(?:cauta|cauti|gaseste|gasesti|(?:da|de)(?: ?i)? (?:un )?search)(?: ?mi)?"
 SITE_RO = r"(?P<site>youtube|google)(?: ?ul)?"
+# French
+OBJ_FR = r"(?: (?:la|le|cette|ce|ma))?(?: (?:musique|chanson|morceau|video|piste|titre|lecture))?"
+N_FR = r"(?:chanson|musique|morceau|piste|titre|video|son|track)"
+VOL_FR = r"(?:(?:le|la|du) (?:volume|son|musique))"
+BIT_FR = r"(?: (?:un (?:petit |tout petit )?peu|encore(?: un peu)?|beaucoup|a fond|au max(?:imum)?))?"
+SV_FR = r"(?:(?:cherche|recherche|trouve)(?:r|s)?(?: moi)?)"
 
 L = {
     "en": dict(
@@ -230,24 +236,87 @@ L = {
         click=(rf"(?:{DA} (?:click|clic) pe|(?:click|clic) pe|apasa(?: pe)? butonul|apasa pe|selecteaza|alege)"
                r"(?: butonul)? (?P<name>.+)"),
     ),
+    "fr": dict(
+        filler_start=["salut", "bonjour", "coucou", "hey", "he", "eh", "euh", "heu", "bon", "alors", "ok", "okay",
+                      "claude", "dis", "dis moi", "ecoute", "wesh", "frere", "frero", "mec", "bro", "maintenant",
+                      "vas y", "allez", "please", "stp", "svp", "tu peux", "tu peux me", "peux tu", "peux tu me",
+                      "est ce que tu peux", "est ce que tu peux me", "tu pourrais", "pourrais tu", "vous pouvez",
+                      "pouvez vous", "je veux que tu", "je voudrais que tu", "j'aimerais que tu", "il faut que tu",
+                      "je veux", "je voudrais", "aide moi a", "tu veux bien", "ok claude"],
+        filler_end=["stp", "svp", "please", "maintenant", "tout de suite", "vite", "vite fait", "merci",
+                    "merci beaucoup", "pour moi", "aussi", "encore", "encore une fois", "a nouveau", "frere", "frero",
+                    "mec", "bro", "si tu peux", "si possible", "un peu", "un petit peu"],
+        anywhere=r"\b(?:s'?il (?:te|vous) plait|stp|svp|please)\b",
+        multi=r"\b(?:et|puis|ensuite|apres|mais)\b",
+        browser=(r"(?:ouvre(?: moi)?|ouvrir|lance|va sur)(?: (?:le|mon|un))? (?:navigateur|chrome|google chrome"
+                 r"|opera(?: gx)?|edge|firefox|brave)(?: et(?: puis)?)? "),
+        pause=(r"(?:(?:met(?:s|tre|tes|tez)?|fais)(?: (?:la|le|cette|ce) (?:musique|chanson|video|morceau|son))?"
+               r"(?: (?:en|sur|une))? pause|pause|arrete(?:r|s)?|stop(?:pe)?|coupe la musique)" + OBJ_FR),
+        play=(r"(?:(?:appuie sur |mets )?(?:play|lecture)"
+              r"|(?:reprends|reprendre|relance|continue|remets)(?: (?:la|le) (?:musique|lecture|video|chanson))?"
+              r"|(?:mets|mettre|joue|lance|demarre)(?: moi)? (?:la |de la |du )(?:musique|son))"),
+        next=(rf"(?:(?:(?:passe|passer|mets|mettre|va|saute|joue)(?: moi)? )?(?:a )?(?:la |le |au )?(?:{N_FR} )?suivante?(?: {N_FR})?"
+              rf"|(?:passe|passer|passes|saute|sauter|skip|skippe|skipper|zappe|zapper)(?: (?:cette|la|ce|le))?(?: {N_FR})?"
+              rf"|(?:change|changer|changes)(?: (?:de|la|cette|ce|le))? {N_FR}"
+              rf"|(?:(?:mets|joue)(?: moi)? )?(?:une |un )?autre {N_FR}|next)"),
+        prev=(rf"(?:(?:(?:mets|mettre|remets|reviens|revenir|retourne|va|passe|joue|rejoue)(?: moi)? )?"
+              rf"(?:a la |au |la |le )?(?:{N_FR} )?(?:precedente?|d'avant)(?: {N_FR})?)"),
+        mute=(r"(?:(?:coupe|couper|enleve|remets|active|desactive|reactive)(?: moi)? le son|mute|unmute|muet"
+              r"|(?:mets|mettre) (?:en|sur) (?:muet|sourdine|silencieux)|silence)"),
+        vol_up=(rf"(?:(?:monte|monter|montes|augmente|augmenter|hausse)(?: un (?:petit )?peu)?(?: {VOL_FR})?"
+                rf"|(?:(?:mets|mettre)(?: {VOL_FR})? )?(?:un (?:petit )?peu )?plus fort|plus de (?:son|volume))" + BIT_FR),
+        vol_down=(rf"(?:(?:baisse|baisser|baisses|diminue|diminuer|reduis)(?: un (?:petit )?peu)?(?: {VOL_FR})?"
+                  rf"|(?:(?:mets|mettre)(?: {VOL_FR})? )?(?:un (?:petit )?peu )?(?:moins fort|plus bas|plus doucement)"
+                  rf"|moins de (?:son|volume))" + BIT_FR),
+        desktop=(r"(?:(?:montre(?: moi)?|affiche(?: moi)?|va sur|retourne sur|reviens sur) le bureau"
+                 r"|(?:minimise|reduis) (?:tout|toutes les fenetres))"),
+        search_site=[rf"{SV_FR} (?P<q>.+?) sur (?P<site>youtube|google)",
+                     rf"{SV_FR} sur (?P<site>youtube|google) (?P<q>.+)",
+                     r"(?:mets|met|mettre|lance|joue|montre)(?: moi)? (?P<q>.+?) sur (?P<site>youtube)"],
+        search_web=rf"{SV_FR}(?: sur (?:internet|le web|le net|google))? (?P<q>.+)",
+        open=(r"(?:ouvre|ouvrir|ouvres|lance|lancer|lances|demarre|demarrer|execute|allume)(?: moi)?"
+              r"(?: (?:le|la|les|mon|ma|une?))?(?: ?l')?(?: ?(?:appli(?:cation)?|jeu|logiciel|programme|site)(?: de)?)? ?(?P<name>.+)"),
+        close=(r"(?:ferme|fermer|fermes|quitte|quitter)(?: moi)?(?: (?:le|la|les|mon|ma))?(?: ?l')?"
+               r"(?: ?(?:appli(?:cation)?|fenetre|jeu|logiciel|programme)(?: de)?)? ?(?P<name>.+)"),
+        switch=(r"(?:va|vas|aller|passe|passer|retourne|retourner|reviens|bascule|emmene moi|amene moi)"
+                r" (?:sur|a|dans|vers)(?: (?:le|la|mon|ma))?(?: ?l')?(?: ?(?:fenetre|appli(?:cation)?)(?: de)?)? ?(?P<name>.+)"),
+        press=r"(?:appuie|appuyer|presse)(?: sur)?(?: la touche| le bouton)? (?P<k>.+)",
+        click=(r"(?:clique|cliquer|appuie|selectionne|choisis)(?: sur)?(?: le bouton| le lien| l'onglet| l'option)?"
+               r" (?P<name>.+)"),
+    ),
 }
 
 REPLIES = {
-    "pause":   {"en": "Paused.", "es": "En pausa.", "ro": "Am pus pauză."},
-    "play":    {"en": "Playing.", "es": "Reproduciendo.", "ro": "Am pornit redarea."},
-    "next":    {"en": "Skipped to the next track.", "es": "Siguiente canción.", "ro": "Am trecut la următoarea melodie."},
-    "prev":    {"en": "Back to the previous track.", "es": "Canción anterior.", "ro": "Am revenit la melodia anterioară."},
-    "mute":    {"en": "Toggled mute.", "es": "Sonido silenciado o activado.", "ro": "Am comutat sunetul."},
-    "vol_up":  {"en": "Volume up.", "es": "Volumen subido.", "ro": "Am dat mai tare."},
-    "vol_down": {"en": "Volume down.", "es": "Volumen bajado.", "ro": "Am dat mai încet."},
-    "vol_set": {"en": "Volume at {n}%.", "es": "Volumen al {n}%.", "ro": "Volumul e la {n}%."},
-    "desktop": {"en": "Showing the desktop.", "es": "Mostrando el escritorio.", "ro": "Îți arăt desktopul."},
-    "search":  {"en": "Searching {site} for {q}.", "es": "Buscando {q} en {site}.", "ro": "Caut {q} pe {site}."},
-    "open":    {"en": "Opening {name}.", "es": "Abriendo {name}.", "ro": "Deschid {name}."},
-    "close":   {"en": "Closed {name}.", "es": "Cerré {name}.", "ro": "Am închis {name}."},
-    "switch":  {"en": "Switched to {name}.", "es": "Cambié a {name}.", "ro": "Am trecut la {name}."},
-    "press":   {"en": "Pressed {k}.", "es": "Pulsé {k}.", "ro": "Am apăsat {k}."},
-    "click":   {"en": "Clicked {name}.", "es": "Hice clic en {name}.", "ro": "Am dat click pe {name}."},
+    "pause":   {"en": "Paused.", "es": "En pausa.", "ro": "Am pus pauză.",
+                "fr": "En pause."},
+    "play":    {"en": "Playing.", "es": "Reproduciendo.", "ro": "Am pornit redarea.",
+                "fr": "C'est reparti."},
+    "next":    {"en": "Skipped to the next track.", "es": "Siguiente canción.", "ro": "Am trecut la următoarea melodie.",
+                "fr": "Chanson suivante."},
+    "prev":    {"en": "Back to the previous track.", "es": "Canción anterior.", "ro": "Am revenit la melodia anterioară.",
+                "fr": "Chanson précédente."},
+    "mute":    {"en": "Toggled mute.", "es": "Sonido silenciado o activado.", "ro": "Am comutat sunetul.",
+                "fr": "Son coupé ou rétabli."},
+    "vol_up":  {"en": "Volume up.", "es": "Volumen subido.", "ro": "Am dat mai tare.",
+                "fr": "Volume augmenté."},
+    "vol_down": {"en": "Volume down.", "es": "Volumen bajado.", "ro": "Am dat mai încet.",
+                "fr": "Volume baissé."},
+    "vol_set": {"en": "Volume at {n}%.", "es": "Volumen al {n}%.", "ro": "Volumul e la {n}%.",
+                "fr": "Volume à {n} %."},
+    "desktop": {"en": "Showing the desktop.", "es": "Mostrando el escritorio.", "ro": "Îți arăt desktopul.",
+                "fr": "Voilà le bureau."},
+    "search":  {"en": "Searching {site} for {q}.", "es": "Buscando {q} en {site}.", "ro": "Caut {q} pe {site}.",
+                "fr": "Je cherche {q} sur {site}."},
+    "open":    {"en": "Opening {name}.", "es": "Abriendo {name}.", "ro": "Deschid {name}.",
+                "fr": "J'ouvre {name}."},
+    "close":   {"en": "Closed {name}.", "es": "Cerré {name}.", "ro": "Am închis {name}.",
+                "fr": "J'ai fermé {name}."},
+    "switch":  {"en": "Switched to {name}.", "es": "Cambié a {name}.", "ro": "Am trecut la {name}.",
+                "fr": "Je suis passé à {name}."},
+    "press":   {"en": "Pressed {k}.", "es": "Pulsé {k}.", "ro": "Am apăsat {k}.",
+                "fr": "J'ai appuyé sur {k}."},
+    "click":   {"en": "Clicked {name}.", "es": "Hice clic en {name}.", "ro": "Am dat click pe {name}.",
+                "fr": "J'ai cliqué sur {name}."},
 }
 MEDIA_KEYS = {"pause": "play/pause media", "play": "play/pause media", "next": "next track",
               "prev": "previous track", "mute": "volume mute"}
@@ -265,7 +334,7 @@ SITES = {
     "olx": "https://www.olx.ro",
 }
 BROWSER_WORDS = {"browser", "web browser", "the browser", "internet", "the internet", "navegador",
-                 "el navegador", "internetul", "browserul"}   # "open my browser": the default browser
+                 "el navegador", "internetul", "browserul", "navigateur", "le navigateur"}   # "open my browser": the default browser
 BUILTIN = {  # Windows apps that have no Start-menu shortcut file
     "notepad": "notepad.exe", "bloc de notas": "notepad.exe", "calculator": "calc.exe",
     "calculadora": "calc.exe", "calculatorul": "calc.exe", "paint": "mspaint.exe",
@@ -274,9 +343,12 @@ BUILTIN = {  # Windows apps that have no Start-menu shortcut file
     "administrador de tareas": "taskmgr.exe", "settings": "ms-settings:", "configuracion": "ms-settings:",
     "ajustes": "ms-settings:", "setari": "ms-settings:", "setarile": "ms-settings:",
     "cmd": "cmd.exe", "command prompt": "cmd.exe", "terminal": "wt.exe", "terminalul": "wt.exe",
+    "bloc notes": "notepad.exe", "bloc note": "notepad.exe", "calculatrice": "calc.exe",
+    "explorateur de fichiers": "explorer.exe", "gestionnaire des taches": "taskmgr.exe",
+    "parametres": "ms-settings:", "reglages": "ms-settings:", "invite de commandes": "cmd.exe",
     "powershell": "powershell.exe", "snipping tool": "ms-screenclip:", "camera": "microsoft.windows.camera:",
 }
-ARTICLES = r"\b(?:the|app|application|program|el|la|los|las|aplicacion|programa|aplicatia|programul)\b"
+ARTICLES = r"\b(?:the|app|application|program|el|la|los|las|aplicacion|programa|aplicatia|programul|le|les|appli|logiciel|programme)\b"
 # Names Whisper garbles, mostly in Romanian/Spanish ("Stim-ul" = Steam-ul)
 NAME_ALIASES = {"spotifai": "Spotify", "spotifay": "Spotify", "spotifi": "Spotify", "stim": "Steam", "stam": "Steam", "steem": "Steam",
                 "opera gix": "Opera GX", "opera gics": "Opera GX", "opera g x": "Opera GX",
@@ -290,11 +362,14 @@ VAGUE = {"it", "this", "that", "them", "this one", "that one", "everything", "al
          "esto", "eso", "esta", "este", "esa", "ese", "todo", "todos", "ventana", "esta ventana",
          "pestana", "esta pestana", "aplicacion", "programa", "lo", "la",
          "asta", "aia", "ala", "aceasta", "acesta", "tot", "totul", "toate", "fereastra", "fereastra asta",
-         "fereastra aia", "tabul", "tab ul", "aplicatia", "aplicatia asta", "programul", "o", "l"}
+         "fereastra aia", "tabul", "tab ul", "aplicatia", "aplicatia asta", "programul", "o", "l",
+         "ca", "cela", "fenetre", "cette fenetre", "onglet", "longlet", "cet onglet", "tout", "lappli",
+         "lapplication", "cette appli", "jeu", "ce jeu", "logiciel", "programme"}
 NOT_CLOSABLE = {"computer", "the computer", "pc", "laptop", "calculatorul", "ordenador", "computadora",
-                "el ordenador", "sistemul", "windows", "system"}
-NO_QUERY = re.compile(r"(?:(?:for|on|in|the|pe|la|dupa|en|el|por|a|de|youtube|google|ul)\b ?)*")  # "search YouTube for" + pause
-PERSONAL = re.compile(r"\b(?:my|mine|mis|mi|meu|mea|mei|mele|nostru|noastra)\b")
+                "el ordenador", "sistemul", "windows", "system",
+                "ordinateur", "lordinateur", "ordi", "lordi"}
+NO_QUERY = re.compile(r"(?:(?:for|on|in|the|pe|la|dupa|en|el|por|a|de|sur|pour|des|le|youtube|google|ul)\b ?)*")  # "search YouTube for" + pause
+PERSONAL = re.compile(r"\b(?:my|mine|mis|mi|meu|mea|mei|mele|nostru|noastra|mon|ma|mes)\b")
 
 
 def _alts(words):
@@ -318,7 +393,7 @@ _C = {lang: _compile(spec) for lang, spec in L.items()}
 _APP_SUFFIX = re.compile(APP_SUFFIX + "$")
 _APP_OBJ = re.compile(APP_OBJ + "$")
 _SITE_FIRST = re.compile(r"(spotify|youtube(?: music)?) ")
-_LEAD = re.compile(r"(?:the|my|your|el|la|lo|los|las|mi|mis|tu|pe|un|una|a|an) ")
+_LEAD = re.compile(r"(?:the|my|your|el|la|lo|los|las|mi|mis|tu|pe|un|una|a|an|le|les|mon|ma|mes|une) ")
 _TAIL_RO = re.compile(r"(?<=[a-z0-9])(?: ?ului| ?ul| ?u)$")     # Romanian article: Discordul, Steam-ul
 _SPACES = re.compile(r"\s+")
 
@@ -330,7 +405,8 @@ def _norm(s):
 def _clean(text):
     """Whisper's punctuation and hyphens out: "Băi, poți să-mi pornești Steam-ul?" ->
     "Băi poți să mi pornești Steam ul"."""
-    t = re.sub(r"[¿¡\"“”«»]", " ", text)
+    t = text.replace("’", "'")
+    t = re.sub(r"[¿¡\"“”«»]", " ", t)
     t = re.sub(r"[-‐–—_]", " ", t)
     t = re.sub(r"[,;:!?…]+|\.+(?=\s|$)", " ", t)
     t = re.sub(r"(?i)\b(?:you tube|iu tub|you tub)\b", "YouTube", t)
@@ -468,13 +544,25 @@ SOUNDS = {
            "desktop": ["show me my desktop", "show me the desktop"],
            "app": ["open {}", "can you open {}", "open {} for me", "start {}", "can you start {}", "close {}",
                    "can you close {}", "switch to {}", "go to {}"]},
+    "fr": {"next": ["passe cette chanson", "chanson suivante", "passe la chanson", "change de chanson", "passe a la suivante",
+                    "mets la chanson suivante", "passe a la chanson suivante", "change la musique"],
+           "prev": ["mets la chanson precedente", "chanson precedente", "reviens a la chanson precedente", "remets la chanson d'avant"],
+           "pause": ["mets la musique en pause", "mets en pause", "mets pause", "arrete la musique", "coupe la musique"],
+           "play": ["mets de la musique", "remets la musique", "relance la musique", "reprends la lecture"],
+           "vol_up": ["monte le volume", "monte le son", "monte un peu le son", "augmente le volume", "mets plus fort"],
+           "vol_down": ["baisse le volume", "baisse le son", "baisse un peu le son", "baisse un peu le volume", "mets moins fort"],
+           "mute": ["coupe le son"],
+           "desktop": ["montre moi le bureau", "affiche le bureau"],
+           "app": ["ouvre {}", "ouvre moi {}", "tu peux ouvrir {}", "lance {}", "tu peux lancer {}", "ferme {}",
+                   "tu peux fermer {}", "va sur {}"]},
 }
 _ACTION = {"inchi": "close", "poti sa inchi": "close", "cierr": "close", "puedes cerr": "close",
-           "close": "close", "can you close": "close"}
+           "close": "close", "can you close": "close",
+           "ferm": "close", "tu peux ferm": "close"}
 
 
-_VOL_SET = re.compile(r"(?=.*\bvolum(?:e|en|ul)?\b)(?!.*\b(?:spotify|discord|youtube)\b).*\b(?:to|at|la|al|pe) "
-                      r"(?P<n>\d{1,3}) ?(?:%|percent|por ciento|la suta|procente)?")
+_VOL_SET = re.compile(r"(?=.*\bvolum(?:e|en|ul)?\b)(?!.*\b(?:spotify|discord|youtube)\b).*\b(?:to|at|la|al|pe|a) "
+                      r"(?P<n>\d{1,3}) ?(?:%|percent|por ciento|la suta|procente|pour cent)?")
 
 
 def _volume_level(low):
@@ -776,6 +864,9 @@ KEYS = {
     "print screen": "print screen", "control": "ctrl", "ctrl": "ctrl", "alt": "alt",
     "shift": "shift", "mayusculas": "shift", "windows": "windows", "win": "windows",
     "command": "ctrl",
+    "entree": "enter", "echap": "esc", "echappement": "esc", "espace": "space", "tabulation": "tab",
+    "effacer": "backspace", "supprimer": "delete", "haut": "up", "bas": "down", "gauche": "left",
+    "droite": "right", "majuscule": "shift", "maj": "shift",
 }
 
 

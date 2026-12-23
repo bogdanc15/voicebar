@@ -20,20 +20,24 @@ FILE = HERE / "learned.json"
 PREFIX = "mcp__windows-mcp__"
 READ_ONLY = {"Snapshot", "Screenshot", "Scrape", "DisplayInventory", "ControlStatus"}
 WRONG = re.compile(  # matched on folded text with hyphens as spaces ("n-ai" -> "n ai")
-    r"^(?:(?:no+|nope|nah|nu|ba nu|bai nu|oops|ups)[\s,.!?]*)*"
+    r"^(?:(?:no+|non|nan|nope|nah|nu|ba nu|bai nu|oops|ups)[\s,.!?]*)*"
     r"(?:(?:that'?s|that is|this is|it'?s|you did)?\s*(?:wrong|not (?:it|right|that|what i (?:said|meant|wanted|asked(?: for)?))"
     r"|incorrect|the wrong (?:one|thing|app|song))"
     r"|(?:eso |esto )?(?:esta mal|no es (?:eso|asi|lo que (?:dije|queria|pedi))|incorrecto|te equivocaste|no era eso"
     r"|eso no|asi no|mal)"
     r"|(?:e |asta e |nu e |ai )?(?:gresit|nu asta|nu aia|nu e asta|nu (?:e |asta )?(?:ce am (?:zis|vrut|cerut)|bine)"
-    r"|nu asta am vrut|n ai inteles|nu ai inteles|te ai inselat))"
+    r"|nu asta am vrut|n ai inteles|nu ai inteles|te ai inselat)"
+    r"|(?:(?:c'?est|c est) )?(?:pas (?:ca|bon|ce que (?:j'ai dit|je voulais|j'ai demande))|faux|la mauvaise (?:appli|chanson)"
+    r"|(?:tu t'es )trompe))"
     r"[\s,.!?]*$")
 CONTEXTUAL = re.compile(r"\b(?:it|this|that|these|those|them|here|there|again|"
                         r"lo|esto|eso|esta|ese|esa|aqui|ahi|otra vez|"
-                        r"asta|aia|ala|astea|alea|acesta|aceasta|aici|acolo|iar|din nou)\b")
+                        r"asta|aia|ala|astea|alea|acesta|aceasta|aici|acolo|iar|din nou|"
+                        r"ca|cela|celui|celle|cette|cet|ici|encore)\b")
 FAILED = re.compile(r"\b(?:couldn'?t|can'?t|unable|failed|not sure|didn'?t"
                     r"|no (?:pude|puedo|encontre|he podido|se pudo|logre|consegui)|no estoy seguro"
-                    r"|nu (?:am putut|pot|am gasit|reusesc|am reusit|sunt sigur)|n am (?:putut|gasit|reusit))\b")
+                    r"|nu (?:am putut|pot|am gasit|reusesc|am reusit|sunt sigur)|n am (?:putut|gasit|reusit)"
+                    r"|je n'ai pas (?:pu|trouve|reussi)|je ne (?:peux|trouve) pas|impossible de|je ne suis pas sur)\b")
 
 
 def key_for(text):

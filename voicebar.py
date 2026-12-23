@@ -25,6 +25,8 @@ for _key, _old, _new in (("claude_model", "haiku", "claude-sonnet-5-6"),
                          ("smart_model", "sonnet", "claude-sonnet-5-6")):
     if CFG.get(_key) == _old:
         CFG[_key] = _new
+if sorted(CFG.get("languages") or []) == ["en", "es", "ro"]:      # "Auto" before French was added
+    CFG["languages"] = ["en", "es", "ro", "fr"]
 
 # Running hidden (pythonw): there is no console, so send all output to a log file.
 if sys.stdout is None or sys.stderr is None:
@@ -100,7 +102,7 @@ RATE = 16000
 
 SYSTEM_PROMPT = (
     "You control the user's Windows PC by voice. Each message is speech-to-text in English, "
-    "Spanish or Romanian and may contain transcription mistakes: work out what was meant and do "
+    "Spanish, Romanian or French and may contain transcription mistakes: work out what was meant and do "
     "exactly that, nothing more. SPEED MATTERS MOST: use as few tool calls as possible, and don't "
     "check afterwards with Snapshot, Screenshot or read_window unless a tool reported an error. "
     "Each message starts with [Now: ...] (the date and time) and [Screen: ...] (the window in "
@@ -126,7 +128,7 @@ SYSTEM_PROMPT = (
     "Self-corrections ('no wait', 'no, espera', 'nu, stai', 'mai bine'): do only the last thing asked. "
     "If a request is too vague to act on, don't guess and don't touch anything: ask one short "
     "question. Otherwise act at once, without asking for confirmation. "
-    "LANGUAGE: reply in the language the message names (Romanian with correct diacritics). "
+    "LANGUAGE: reply in the language the message names (Romanian and French with correct accents). "
     "App names, buttons and search terms keep their own words. "
     "SAFETY: never type passwords or payment details and never complete a purchase or payment; "
     "say the user has to do that step. "
@@ -138,7 +140,7 @@ ALL_MCP_TOOLS = ["App", "Click", "Clipboard", "ControlStatus", "DisplayInventory
                  "Move", "MultiEdit", "MultiSelect", "Notification", "PowerShell", "Process",
                  "Registry", "Scrape", "Screenshot", "Scroll", "Shortcut", "Snapshot", "Type",
                  "Wait", "WaitFor"]
-LANG_NAMES = {"en": "English", "es": "Spanish", "ro": "Romanian"}
+LANG_NAMES = {"en": "English", "es": "Spanish", "ro": "Romanian", "fr": "French"}
 
 _speaker = threading.local()
 
@@ -391,13 +393,14 @@ FAIL = re.compile(r"\b(?:couldn'?t|can'?t|cannot|unable|wasn'?t able|failed|not 
                   r"didn'?t (?:work|find|open))\b", re.I)
 COMPLEX = re.compile(r"\b(?:then|after that|afterwards|and also|once that'?s done"
                      r"|luego|despu[eé]s|y tambi[eé]n|cuando termines"
-                     r"|apoi|dup[aă] (?:aia|aceea|care)|pe urm[aă]|[sșş]i dup[aă]|c[aâ]nd termini)\b", re.I)
+                     r"|apoi|dup[aă] (?:aia|aceea|care)|pe urm[aă]|[sșş]i dup[aă]|c[aâ]nd termini"
+                     r"|puis|ensuite|apr[eè]s [cç]a|et apr[eè]s)\b", re.I)
 
 
 def is_hard(text):
     """Multi-step or long requests go to the smart model."""
     return (len(text.split()) > 20 or bool(COMPLEX.search(text))
-            or len(re.findall(r"\b(?:and|y|[sșş]i)\b", text, re.I)) >= 2)
+            or len(re.findall(r"\b(?:and|y|[sșş]i|et)\b", text, re.I)) >= 2)
 
 
 class Router:
@@ -423,7 +426,8 @@ class Router:
     # "couldn't / can't" in Spanish and Romanian too (FAIL is English only)
     FAIL_ANY = re.compile(r"\b(?:no (?:he )?pude|no puedo|no (?:he )?podido|no (?:lo )?encontr|"
                           r"no s[eé] (?:qu[eé]|c[oó]mo)|nu am putut|nu pot|nu am g[aă]sit|"
-                          r"nu s-a putut|nu (?:[sș]tiu|reu[sș]esc))", re.I)
+                          r"nu s-a putut|nu (?:[sș]tiu|reu[sș]esc)|je n'ai pas (?:pu|trouv|r[eé]ussi)|je ne (?:peux|trouve) pas|"
+                          r"impossible de)", re.I)
 
     def run(self, text, note=""):
         # the date and time, so "what time is it" needs no screenshot of the taskbar clock
@@ -777,7 +781,7 @@ def main():
         winsound.Beep(523, 90); winsound.Beep(784, 120)  # "ready" chime
 
     # ---- settings panel (hover over the bar) --------------------------------------
-    ALL_LANGS = ["en", "es", "ro"]
+    ALL_LANGS = ["en", "es", "ro", "fr"]
 
     def set_cfg(key, value):
         CFG[key] = value
@@ -820,7 +824,7 @@ def main():
             version = "?"
         return [
             {"type": "choice", "title": "Language", "hint": "Auto finds which one you speak",
-             "options": [("Auto", "auto"), ("English", "en"), ("Español", "es"), ("Română", "ro")],
+             "options": [("Auto", "auto"), ("English", "en"), ("Español", "es"), ("Română", "ro"), ("Français", "fr")],
              "value": lang_value, "set": set_language},
             {"type": "choice", "title": "Claude", "hint": "Smart thinks longer",
              "options": [("Fast", "fast"), ("Auto", "auto"), ("Smart", "smart")],

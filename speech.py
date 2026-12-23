@@ -112,6 +112,9 @@ FIXES = {
            (r"\bcap ?cot\b", "CapCut"), (r"\bopera gi[xc]s?\b", "Opera GX"),
            (r"\bGK ?5\b", "GTA 5")],
     "es": [(r"\bforni?te\b", "Fortnite"), (r"\broglox\b", "Roblox"), (r"\bcap ?cot\b", "CapCut")],
+    "fr": [(r"^(\W*)(?:mais|met|m'est|nait|mes)(?= (?:la|le|l'|de la|du|les|une?|en pause|pause|plus fort|moins fort)\b)", r"\1Mets"),
+           (r"\bmontre(?= (?:un peu )?le (?:volume|son)\b)", "monte"), (r"\bcouples? sont\b", "coupe le son"),
+           (r"\bdiscords\b", "Discord"), (r"\bbloc notes?\b", "Bloc-notes")],
     "en": [(r"\b(?:4|four) nights?\b(?= montage| video| clip|$)", "Fortnite"), (r"\bcupcut\b", "CapCut")],
 }
 
@@ -167,7 +170,7 @@ def learn(heard, meant):
 # ---- the recogniser ----------------------------------------------------------------
 class Recognizer:
     WORDS = 8.0        # weight of "the words make sense" against "sounds like this language"
-    DOUBT = -0.6       # confidence below this: listen again with a longer window
+    DOUBT = -0.4       # confidence below this: listen again with a longer window
     MIN_WINDOW = 1000  # shortest window to encode, in 10 ms frames
 
     def __init__(self, cfg):

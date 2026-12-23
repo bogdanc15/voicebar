@@ -5,7 +5,7 @@
   "speech_model": "large-v3",
   "whisper_device": "auto",
   "whisper_cpu_model": "small",
-  "languages": ["en", "es", "ro"],
+  "languages": ["en", "es", "ro", "fr"],
   "live_transcript": true,
   "claude_model": "claude-sonnet-5-6",
   "claude_effort": "low",
