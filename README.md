@@ -31,7 +31,7 @@ Open VoiceBar from the Desktop and click **Uninstall**. It removes the shortcuts
 
 ## Use
 
-- **Talk, hands-free:** click the mic or **tap Ctrl+Space** once, then speak. It sends by itself as soon as you stop talking (after a 0.8 s pause, set with `auto_send_after_silence`). Click or tap again to send early.
+- **Talk, hands-free:** click the mic or **tap Ctrl+Space** once, then speak. It sends by itself as soon as you stop talking (after a 0.8 s pause, set with `auto_send_after_silence`; sooner for commands it knows and for people who talk without long pauses, later when you stop at a word like "and"). Click or tap again to send early.
 - **Talk, hold to send:** hold **Ctrl+Space** while you speak and let go to send.
 - **Type:** click the bar, type, press **Enter**.
 - **Ctrl+Alt+C** stops the current task. **Ctrl+Alt+B** shows or hides the bar. **Ctrl+Alt+Q** quits.
@@ -48,6 +48,9 @@ Open VoiceBar from the Desktop and click **Uninstall**. It removes the shortcuts
    - show the desktop
    - press a key ("press enter", "press control s")
    - click a button by its name in the window in front ("click Send")
+   - put windows left, right, full screen or minimized ("put Discord on the left and Spotify on the right", "pune Discord în stânga")
+   - play a YouTube video ("play lofi beats on YouTube"), open a folder or a file by name ("open my downloads", "open the file budget 2026")
+   - several of these in one sentence ("open Discord and play some Drake"), when every part is clear
    - play a song, artist or mood on Spotify ("play some Kanye West", "pune ceva de la Smiley"), and check that it really started
 2. **Learned shortcuts** (idea from WINDOLIVE): when Claude does a request with steps that can simply be repeated, they're saved in `learned.json`. Next time they replay instantly. Say **"no, that's wrong"** right after a shortcut or instant command, and it's forgotten and handed to Claude.
 3. **Early transcription** (idea from Opensky): it transcribes while you're still holding the key, so when you let go the text is usually ready at once.
@@ -86,6 +89,7 @@ apps: capcut
 |---|---|
 | `talk_hotkey`, `cancel_hotkey`, `quit_hotkey`, `toggle_bar_hotkey` | Key combos |
 | `speech_model`, `whisper_device`, `whisper_cpu_model` | Speech model (NVIDIA card: `large-v3`; without one: `small`, then `large-v3-turbo` if the PC is quick enough) |
+| `cpu_helper` | A small speech model on the processor (about 300 MB of RAM) that answers when a game keeps the graphics card busy, and goes first on PCs without one (`true`) |
 | `languages` | Languages you speak: `["en", "es", "ro", "fr"]`. Fewer = slightly faster and never confused |
 | `live_transcript` | Show what it hears while you talk (GPU only) |
 | `claude_model`, `claude_effort` | Quick Claude (`claude-sonnet-5-6`, `low`) |

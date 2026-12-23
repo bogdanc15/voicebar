@@ -8,11 +8,13 @@ Covered (anything else goes to Claude):
   media keys                                    pause / play / next / previous / mute / volume
                                                 ("dă-i skip", "pásala", "turn it up a bit")
   show the desktop, press keys, click a button by its name
+  windows, videos, folders, files (combos.py)   "put Discord on the left", "play lofi beats on YouTube"
+  several of these in one sentence              "open Discord and play some Drake"
 Returns a short reply in the language you spoke, or None.
 
 A wrong instant action is worse than a slower answer from Claude, so the phrasings are
-matched whole (fullmatch) and anything with several steps, a question, a pronoun
-("close this") or a song to look up ("pon algo de Bad Bunny") falls through to Claude.
+matched whole (fullmatch) and anything with a question, a pronoun ("close this") or a step
+that isn't in this list falls through to Claude.
 """
 import ctypes
 import difflib
@@ -306,6 +308,9 @@ REPLIES = {
                 "fr": "Volume à {n} %."},
     "desktop": {"en": "Showing the desktop.", "es": "Mostrando el escritorio.", "ro": "Îți arăt desktopul.",
                 "fr": "Voilà le bureau."},
+    "window":  {"en": "{name} {where}.", "es": "{name} {where}.", "ro": "{name} {where}.", "fr": "{name} {where}."},
+    "video":   {"en": "Playing {q} on YouTube.", "es": "Reproduciendo {q} en YouTube.", "ro": "Pun {q} pe YouTube.",
+                "fr": "Je lance {q} sur YouTube."},
     "search":  {"en": "Searching {site} for {q}.", "es": "Buscando {q} en {site}.", "ro": "Caut {q} pe {site}.",
                 "fr": "Je cherche {q} sur {site}."},
     "open":    {"en": "Opening {name}.", "es": "Abriendo {name}.", "ro": "Deschid {name}.",
@@ -602,6 +607,12 @@ def play_music(query):
     return desktop.now_playing() if ok else None
 
 
+def play_video(query):
+    """Start the best YouTube video for `query`. False if only the results could be opened."""
+    import desktop
+    return desktop.play_youtube(query)[0]
+
+
 def spotify_playing():
     """Is Spotify playing right now? (its window is then called "Artist - Song")"""
     return any(process_name(h) == "spotify" and window_title(h).lower() not in
@@ -688,7 +699,8 @@ class Intents:
             target = self.find_app(v)
             if target:
                 os.startfile(target)
-                return Path(target).stem if os.sep in target else v
+                shown = Path(target).stem if os.sep in target else v
+                return variants[0] if shown.islower() and " " not in shown else shown     # "eurotrucks2"
         for v in variants:
             n = _norm(re.sub(r"\b(?:website|site|siteul|site ul|sitio|pagina|web)\b", "", fold(v)))
             if n in SITES:
@@ -714,6 +726,11 @@ class Intents:
         "dă skip", "pon play", and the language guess can be wrong). The reply is in
         the spoken language."""
         lang = lang if lang in L else "en"
+        self.partial = []              # what was done before something failed: Claude does the rest
+        for try_lang in [lang] + [x for x in L if x != lang]:
+            steps = combos.several(self, text, try_lang)
+            if steps:
+                return self._do_steps(steps, lang)
         for try_lang in [lang] + [x for x in L if x != lang]:
             reply = self._handle(text, try_lang, lang)
             if reply:
@@ -721,7 +738,26 @@ class Intents:
         clear = self.nearest(text, lang)
         return self._handle(clear, lang, lang) if clear else None
 
-    def _parse(self, text, ln):
+    def _do_steps(self, steps, lang):
+        replies = []
+        for key, name, act in steps:
+            done = act()
+            if not done:
+                self.partial = replies
+                return None
+            replies.append(self._say(done, lang))
+        return " ".join(replies)
+
+    @staticmethod
+    def _say(done, lang):
+        """The reply for (key, values)."""
+        key, kw = done
+        if key == "window":
+            where = combos.WHERE[lang]
+            kw = {"name": kw["name"] or where["this"], "where": where[kw["how"]]}
+        return REPLIES[key][lang].format(**kw)
+
+    def _parse(self, text, ln, longest=9):
         """(text, folded text, site said first, without "on Spotify", without the app name),
         or None when it's several steps or too complex for an instant command."""
         c = _C[ln]
@@ -732,7 +768,7 @@ class Intents:
         if m and m.end() < len(low):
             t = _strip(t[m.end():], ln)
             low = fold(t)
-        if not low or len(low.split()) > 9 or c["multi"].search(low):
+        if not low or len(low.split()) > longest or c["multi"].search(low):
             return None  # let Claude do it
         site_first = None
         m = _SITE_FIRST.match(low)   # "Spotify, pause" (the comma is gone by now)
@@ -746,6 +782,13 @@ class Intents:
         """What handle() would do, without doing it: "now" (music, volume, desktop: nothing
         more can follow), "app" (open, close or go to an app that's really there), or None."""
         for ln in [lang] + [x for x in L if x != lang]:
+            steps = combos.several(self, text, ln)
+            if steps:
+                return "app" if steps[-1][0] not in combos.FREE + ("file",) else None
+            longer = self._parse(text, ln, 14)
+            more = longer and combos.single(self, longer[0], longer[1], longer[3], ln, dry=True)
+            if more:
+                return "app" if more[0] in ("window", "folder") else None
             c, parsed = _C[ln], self._parse(text, ln)
             if not parsed or " " not in parsed[1]:      # one word ("pune...") may go on
                 continue
@@ -780,25 +823,47 @@ class Intents:
                 return q
         return None
 
-    def _handle(self, text, ln, reply_lang):
-        say = lambda key, **kw: REPLIES[key][reply_lang].format(**kw)
+    def _there(self, name, key):
+        """(key, name) if that app or site can be opened or is open."""
+        if _vague(name):
+            return None
+        for v in _variants(name):
+            if self.find_app(v) or _norm(v) in SITES or _norm(v) in BROWSER_WORDS or _windows_matching(v):
+                return key, v
+        return None
+
+    def _handle(self, text, ln, reply_lang, dry=False, last=None):
+        """One command. dry: do nothing, return (what it is, its name). reply_lang None: return
+        (key, values) instead of the reply. last: the app "it" means, inside a longer sentence."""
+        say = lambda key, **kw: self._say((key, kw), reply_lang) if reply_lang else (key, kw)
         c, parsed = _C[ln], self._parse(text, ln)
+        longer = parsed or self._parse(text, ln, 14)
+        if longer:
+            more = combos.single(self, longer[0], longer[1], longer[3], ln, dry, last)
+            if more:
+                return more if dry or not reply_lang else self._say(more, reply_lang)
         if not parsed:
             return None
         t, low, site_first, bare, bare_obj = parsed
         for key in ("pause", "play", "next", "prev", "mute"):
             if c[key].fullmatch(bare) or (key != "play" and c[key].fullmatch(bare_obj)):
+                if dry:
+                    return key, ""
                 if key == "play" and spotify_playing():       # the key would pause it
                     return say(key)
                 keyboard.send(MEDIA_KEYS[key])
                 return say(key)
         for key in ("vol_up", "vol_down"):
             if c[key].fullmatch(bare):
+                if dry:
+                    return key, ""
                 for _ in range(5):
                     keyboard.send("volume up" if key == "vol_up" else "volume down")
                 return say(key)
         level = _volume_level(low)
         if level is not None:
+            if dry:
+                return "vol_set", level
             if not set_volume(level):
                 for _ in range(50):                  # each key press is 2%
                     keyboard.send("volume down")
@@ -806,11 +871,15 @@ class Intents:
                     keyboard.send("volume up")
             return say("vol_set", n=level)
         if c["desktop"].fullmatch(low):
+            if dry:
+                return "desktop", ""
             keyboard.send("windows+d")
             return say("desktop")
 
         q = self._music(t, low, ln)
         if q is not None:
+            if dry:
+                return "music", q
             playing = play_music(q)
             return say("music", q=playing) if playing else None
 
@@ -821,6 +890,10 @@ class Intents:
                 q = t[m.start("q"):m.end("q")].strip(" .,\"'")
                 if NO_QUERY.fullmatch(fold(q)):
                     continue
+                if PERSONAL.search(fold(q)) and combos._NOT_VIDEO.search(fold(q)):      # "my liked videos"
+                    return None
+                if dry:
+                    return "search", q
                 url = ("https://www.youtube.com/results?search_query=" if site == "youtube"
                        else "https://www.google.com/search?q=") + urllib.parse.quote_plus(q)
                 webbrowser.open(url)
@@ -832,12 +905,17 @@ class Intents:
             if _vague(name, closing=True):
                 return None
             for v in _variants(name):
-                if close_windows(v):
+                if dry:
+                    if 0 < len(_windows_matching(v)) <= 3:
+                        return "close", v
+                elif close_windows(v):
                     return say("close", name=v)
             return None
         m = c["switch"].fullmatch(low)
         if m:
             name = t[m.start("name"):m.end("name")]
+            if dry:
+                return self._there(name, "switch")
             shown = self._focus(name)
             if shown:
                 return say("switch", name=shown)
@@ -846,6 +924,8 @@ class Intents:
         m = c["open"].fullmatch(low)
         if m:
             name = t[m.start("name"):m.end("name")].strip(" .")
+            if dry:
+                return self._there(name, "open")
             shown = self._open(name)
             if shown:
                 return say("open", name=shown)
@@ -858,6 +938,8 @@ class Intents:
             q = t[m.start("q"):m.end("q")].strip(" .,\"'")
             if PERSONAL.search(fold(q)) or NO_QUERY.fullmatch(fold(q)):  # "search my emails for...": not a web search
                 return None
+            if dry:
+                return "search", q
             if site_first == "youtube":        # "YouTube, search X"
                 webbrowser.open("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(q))
                 return say("search", site="YouTube", q=q)
@@ -868,11 +950,13 @@ class Intents:
         if m:
             combo = key_combo(m.group("k"))
             if combo:
+                if dry:
+                    return "press", combo
                 keyboard.send(combo)
                 return say("press", k=combo)
         # buttons by name in the window in front (idea from Opensky/Skywin, MIT)
         m = c["click"].fullmatch(low)
-        if m:
+        if m and not dry:
             name = click_named(t[m.start("name"):m.end("name")].strip())
             if name:
                 return say("click", name=name)
@@ -1061,11 +1145,12 @@ def _windows_matching(name):
                 user32.GetClassNameW(hwnd, cls, 64)
                 if "voicebar" in title or cls.value in _SHELL:
                     return True
+                hidden = wt.DWORD()             # e.g. the inner window of a minimized Store app
+                ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(hidden), 4)
+                if hidden.value:
+                    return True
                 if process_name(hwnd) == program and not user32.GetWindow(hwnd, 4):   # 4: no owner window
-                    hidden = wt.DWORD()
-                    ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(hidden), 4)
-                    if not hidden.value:
-                        by_program.append(hwnd)
+                    by_program.append(hwnd)
                 elif re.search(rf"\b{re.escape(n)}\b", title):
                     by_title.append(hwnd)
         return True
@@ -1099,3 +1184,6 @@ def close_windows(name):
     for h in found:
         user32.PostMessageW(h, 0x0010, 0, 0)  # WM_CLOSE
     return True
+
+
+import combos  # noqa: E402  (it uses the names above)

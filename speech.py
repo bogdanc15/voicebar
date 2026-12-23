@@ -8,6 +8,8 @@
   least) instead of Whisper's usual 30 s, which makes encoding about 7x faster.
 - Language ("languages" in config.json): the command is transcribed in every language and
   the best mix of "sounds like this language" and "the words make sense" wins. Detection alone heard casual Romanian as English or Russian.
+- A second, small model on the processor steps in when a game keeps the graphics card busy, and
+  goes first on PCs without one. It's believed only when it's sure, or knows the command.
 - While you talk, each live transcript re-hears everything, so a language it got wrong at
   first is corrected, including the words already shown.
 - App names are NOT given to Whisper as hints: a long list made every test worse.
@@ -168,11 +170,29 @@ def learn(heard, meant):
     return learned
 
 
+def _free_memory():
+    """Free RAM in bytes."""
+    import ctypes
+
+    class Status(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(n, ctypes.c_ulonglong) for n in
+                    ("total", "free", "page", "page_free", "virtual", "virtual_free", "ext")]
+    s = Status(ctypes.sizeof(Status))
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s))
+    return s.free
+
+
 # ---- the recogniser ----------------------------------------------------------------
 class Recognizer:
     WORDS = 8.0        # weight of "the words make sense" against "sounds like this language"
     DOUBT = -0.4       # confidence below this: listen again with a longer window
     MIN_WINDOW = 1000  # shortest window to encode, in 10 ms frames
+    PATIENCE = 0.7     # seconds the graphics card gets before the processor starts too
+    SURE = -0.2        # the small model's confidence that is enough on its own (4% wrong words)
+    SURE_KNOWN = -0.4  # ... when what it heard is a command VoiceBar knows by heart
+    AT_MOST = 4.0      # after this many seconds the processor's answer has to do
+    helper = None      # the small model on the processor (a Recognizer of its own)
+    known = staticmethod(lambda text, lang: False)
 
     def __init__(self, cfg):
         self.cfg = cfg
@@ -181,6 +201,7 @@ class Recognizer:
         self.last = None  # (audio_path, text) of the most recent command
         import threading
         self.lock = threading.Lock()
+        self.card, self.card_slow = None, False      # the read running on the graphics card
         self.model, self.device = self._load()
 
     def _load(self):
@@ -247,6 +268,24 @@ class Recognizer:
             self.device, self.better = device, None
         return name
 
+    def add_helper(self):
+        """Load the small model on the processor next to the main one. False if there's no point."""
+        import packs
+        small = self.cfg.get("whisper_cpu_model", "small")
+        if small.endswith(".en") and self.languages != ["en"]:
+            small = small[:-3]
+        if self.cfg.get("cpu_helper", True) is False or (os.cpu_count() or 1) < 4 or _free_memory() < 3e9:
+            return False
+        if self.device == "cpu" and not self.cfg.get("cpu_turbo"):
+            return False                             # the small one is the main one already
+        h = Recognizer.__new__(Recognizer)
+        h.cfg, h.languages, h.lang, h.device = self.cfg, self.languages, self.lang, "cpu"
+        import threading
+        h.lock = threading.Lock()
+        h._use(h._open(packs.ensure(small), "cpu"))
+        self.helper = h
+        return True
+
     def _use(self, model):
         from faster_whisper.vad import VadOptions
         self.model, self.tok = model, {}
@@ -312,7 +351,7 @@ class Recognizer:
     def _hear(self, audio, live=False):
         """(text, language) of clean audio. `live`: one quick read only, for the text shown
         while you talk; self.final says whether that read is good enough to use as it is."""
-        self.final = True
+        self.final, self.conf = True, -9.0
         from faster_whisper.vad import collect_chunks, get_speech_timestamps
         speech = get_speech_timestamps(audio, self.vad)
         if not speech:
@@ -324,6 +363,7 @@ class Recognizer:
             return self._careful(audio, None)
         window = min(3000, max(self.MIN_WINDOW, -(-(n + 200) // 100) * 100))
         best, (text, conf, silence) = self._read(feats, window, build_prompt(user_vocabulary()))
+        self.conf = conf
         if live:
             self.final = bool(text) and conf >= self.DOUBT
             return ("" if PHANTOM.match(text) else text), best
@@ -352,8 +392,82 @@ class Recognizer:
     def raw(self, audio, live=False):
         """(transcript, language) with no corrections and nothing saved. Thread-safe."""
         audio = self._clean_audio(audio)
+        if self.helper is None:
+            with self.lock:
+                return self._hear(audio, live)
+        return self._race(audio, live) if self.device == "cuda" else self._small_first(audio, live)
+
+    def _ask_helper(self, audio):
+        """(text, language, good enough?) from the small model."""
+        h = self.helper
+        with h.lock:
+            h.languages, h.lang = self.languages, self.lang
+            text, lang = h._hear(audio, live=True)
+            conf = h.conf
+        return text, lang, bool(text) and (conf >= self.SURE or conf >= self.SURE_KNOWN and self.known(text, lang))
+
+    def _small_first(self, audio, live):
+        """No graphics card: the big model only when the small one isn't sure."""
+        text, lang, good = self._ask_helper(audio)
+        if good or live or (not text and self.helper.conf == -9.0):      # -9: nobody spoke
+            self.final = good or not live
+            return text, lang
         with self.lock:
-            return self._hear(audio, live)
+            return self._hear(audio)
+
+    def _on_card(self, work):
+        """Run work() on the graphics card in the background; None if it's still busy. The card
+        can't be interrupted, so while a game holds it up the processor carries on alone."""
+        import threading
+        if self.card and not self.card["done"].is_set():
+            return None
+        job = {"done": threading.Event(), "out": None}
+
+        def run():
+            t = time.time()
+            try:
+                with self.lock:
+                    job["out"] = work()
+                self.card_slow = time.time() - t > 1.2
+            except Exception as e:                  # e.g. no video memory left
+                print(f"(graphics card: {e})")
+                self.card_slow = True
+            finally:
+                job["done"].set()
+        self.card = job
+        threading.Thread(target=run, daemon=True).start()
+        return job
+
+    def wake(self):
+        """Called when you start talking: gets the model back into video memory if a game pushed
+        it out, and shows whether the card is quick right now."""
+        if self.device == "cuda" and self.helper:
+            import ctranslate2
+            blank = np.zeros((1, self.model.model.n_mels, self.MIN_WINDOW), np.float32)
+            self._on_card(lambda: self.model.model.encode(ctranslate2.StorageView.from_array(blank)) and None)
+
+    def _race(self, audio, live):
+        """The graphics card first; the processor joins when the card is slow."""
+        t0 = time.time()
+        if live and self.card_slow:                 # keep the card free for the real thing
+            text, lang, self.final = self._ask_helper(audio)
+            return text, lang
+        job = self._on_card(lambda: (self._hear(audio, live), self.final))
+        if job and job["done"].wait(self.PATIENCE if not self.card_slow else 0.05) and job["out"]:
+            out, self.final = job["out"]
+            return out
+        text, lang, good = self._ask_helper(audio)
+        while not good and time.time() - t0 < self.AT_MOST:       # not sure: give the card more time
+            job = job or self._on_card(lambda: (self._hear(audio, live), self.final))
+            if job is None:
+                time.sleep(0.05)
+            elif job["done"].wait(0.05):
+                break
+        if job and job["done"].is_set() and job["out"]:
+            out, self.final = job["out"]
+            return out
+        self.final = good or not live
+        return text, lang
 
     def transcribe(self, audio, raw=None):
         """Final transcript with your corrections applied; the recording is kept in

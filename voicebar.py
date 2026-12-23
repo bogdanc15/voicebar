@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 import winsound
 from pathlib import Path
 
@@ -367,6 +368,64 @@ class Claude:
             self._kill(self.proc)
 
 
+# Words nobody ends a sentence with: you're still thinking, so it waits longer.
+UNFINISHED = {
+    "en": "and or the a an to on in at for with my your of from by then but so because um uh like some is are if that's it's called named open close find search",
+    "es": "y e o el la los las un una unos de del en a al con para por mi tu que pero luego entonces porque si es este esta abre cierra busca pon",
+    "ro": "și si sau pe la în in cu de din un niște niste lui să sa că ca apoi dar pentru e este deschide închide inchide caută cauta pune spre",
+    "fr": "et ou le la les un une des du de sur dans à a avec pour mon ma mes puis mais que si est c'est ouvre ferme cherche mets",
+}
+UNFINISHED = {k: set(v.split()) for k, v in UNFINISHED.items()}
+# Messages and dictation: what comes after "to Alex on Discord" is the point of the sentence.
+DICTATION = re.compile(r"\b(?:messages?|text|write|type|tell|say|send|remind|note|reply|answer"
+                       r"|mensajes?|escrib\w*|escríb\w*|dile|dime|di|manda\w*|mánda\w*|envía\w*|responde\w*|recuérda\w*"
+                       r"|mesaj\w*|scri[ei]\w*|trimite\w*|spune\w*|zi|zi-i|răspunde\w*|noteaz\w*"
+                       r"|écri[st]\w*|envoie\w*|dis|réponds?|rappelle\w*|note\w*)\b", re.I)
+
+
+FLUENT = {"yes": False}          # does this person talk without long pauses? see talks_fluently()
+
+
+def talks_fluently(folder, need=15, look=40, longest=0.5):
+    """True when none of the last recordings has a pause over `longest` seconds inside a sentence,
+    so a shorter wait won't cut this person off. Reads only the recordings on this PC."""
+    seen = 0
+    for path in sorted(Path(folder).glob("*.wav"))[-look:]:
+        try:
+            with wave.open(str(path)) as w:
+                a = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
+        except (OSError, EOFError, wave.Error):
+            continue
+        a = a[len(a) % 480:].reshape(-1, 480)
+        loud = np.sqrt(np.mean(np.square(a), axis=1))
+        loud = np.convolve(loud, np.ones(3) / 3, "same")
+        at = np.flatnonzero(loud[8:] > max(float(CFG.get("voice_threshold", 0.015)), float(np.percentile(loud, 10)) * 3.0)) \
+            if len(loud) > 20 else []
+        if len(at) < 5:
+            continue
+        seen += 1
+        if np.max(np.diff(at)) * 0.03 > longest:
+            return False
+    return seen >= need
+
+
+def pause_for(text, lang, pause):
+    """Seconds of silence that mean you're done, given what you've said so far: 1.5 times the usual
+    when it stops in the middle ("open Discord and"), 3/4 when it sounds finished and you're
+    someone who doesn't pause for long while talking."""
+    words = re.findall(r"[\w']+", text.lower())
+    if not words:
+        return pause
+    import intents
+    if not intents._strip(text, lang if lang in intents.L else "en"):      # only "hey" so far
+        return pause * 1.5
+    if len(words) < 3 or DICTATION.search(text):
+        return pause * 1.5 if words[-1] in UNFINISHED.get(lang, ()) else pause
+    if words[-1] in UNFINISHED.get(lang, ()) or text.rstrip().endswith(("...", "…", ",", "-", ":")):
+        return pause * 1.5
+    return pause * 0.75 if FLUENT["yes"] else pause
+
+
 class SilenceDetector:
     """Decides when you've finished talking. The room's noise level is learned from
     the quiet gaps (10th-percentile loudness), speech counts once it lasts ~150 ms,
@@ -577,12 +636,19 @@ def main():
     def auto_stop():
         """Hands-free mode: send as soon as you stop talking."""
         det = SilenceDetector()
+        usual = det.pause
         by_heart = CFG.get("instant_commands", True)
         checked = None, None
         from speech import fix_common
         t0 = time.time()
         while rec.active and listen["auto"]:
             time.sleep(0.05)
+            raw = spec.get("raw")
+            det.pause = usual              # until what you said is known
+            if raw and raw[0] and det.started:
+                r, audio = model.get("r"), rec.snapshot()
+                if r and spec.get("raw") is raw and r.is_silent(audio[spec["n"]:]):
+                    det.pause = pause_for(raw[0], raw[1], usual)
             result = det.update(rec.snapshot(), time.time() - t0)
             if result is None and det.started and by_heart:
                 # A command it knows by heart needs no full pause: 0.35 s after "skip this
@@ -612,6 +678,8 @@ def main():
         spec.clear()
         listen["auto"] = auto
         rec.start()
+        if model.get("r"):
+            model["r"].wake()
         bar.call(bar.set_state, "listening",
                  "Listening... (stop talking to send)" if auto else "Listening...")
         if CFG.get("early_transcription", True):
@@ -700,8 +768,10 @@ def main():
             reply = memory.replay(entry) if entry else None
             if reply:
                 return reply, "learned"
+        half_done = []
         if fast_ok and not blocked:
             reply = quick.handle(text, lang)
+            half_done = quick.partial
             if reply:
                 return reply, "instant"
         note = context()
@@ -709,8 +779,10 @@ def main():
             note += ("(For context: since your last message I already did these directly: "
                     + "; ".join(done_directly[-5:]) + ".)\n")
             done_directly.clear()
+        if half_done:
+            note += "(I already did this part, don't repeat it: " + " ".join(half_done) + " Do only the rest.)\n"
         reply = router.run(text, note=note)
-        if CFG.get("learn_shortcuts", True) and memory.learn(text, router.last_steps, reply):
+        if CFG.get("learn_shortcuts", True) and not half_done and memory.learn(text, router.last_steps, reply):
             print("(learned a shortcut for this request)")
         return reply, "claude"
 
@@ -787,8 +859,22 @@ def main():
               f"Ready. Hold {talk.upper()} or click the mic to speak.")
         bar.call(bar.set_state, "idle")
         winsound.Beep(523, 90); winsound.Beep(784, 120)  # "ready" chime
-        if r.better:                    # usable now; the best model comes in the background
-            threading.Thread(target=upgrade_model, args=(r,), daemon=True).start()
+        threading.Thread(target=improve, args=(r,), daemon=True).start()
+
+    def improve(r):
+        """In the background: your talking rhythm, the best model for this PC, then the small one
+        that helps it."""
+        from speech import HISTORY
+        FLUENT["yes"] = talks_fluently(HISTORY)
+        if r.better:
+            upgrade_model(r)
+        try:
+            r.known = lambda text, lang: quick.kind(fix_common(text, lang), lang) is not None
+            if r.add_helper():
+                print("The processor helps with hearing when the graphics card is busy." if r.device == "cuda"
+                      else "The small speech model goes first, the bigger one when it isn't sure.")
+        except Exception as e:
+            print(f"(no hearing help from the processor: {e})")
 
     def upgrade_model(r):
         name, device = r.better

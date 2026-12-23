@@ -335,8 +335,10 @@ def arrange(hwnd, how):
                "top": (r.left, r.top, w, h // 2), "bottom": (r.left, r.top + h // 2, w, h - h // 2)}[how]
     else:
         return None
-    if was_max or user32.IsIconic(hwnd):
-        user32.ShowWindow(hwnd, 9)
+    for _ in range(2):                    # minimized and maximized before that: two steps back
+        if user32.IsIconic(hwnd) or user32.IsZoomed(hwnd):
+            user32.ShowWindowAsync(hwnd, 9)
+            _until(lambda: not (user32.IsIconic(hwnd) or user32.IsZoomed(hwnd)), 0.6, 0.02)
     user32.SetWindowPos(hwnd, 0, *box, 0x0014)       # no activate, no z-order change
     if was_max and how == "other_monitor":
         user32.ShowWindow(hwnd, 3)
@@ -476,6 +478,20 @@ def play_spotify(query=""):
 _AD = re.compile(r"\b(?:ad|ads|sponsored|anuncio|patrocinado|publicitate|sponsorizat|sponsorise|annonce)\b")
 
 
+def page_address(hwnd):
+    """The web address of the page a browser window shows, or ""."""
+    try:
+        a = _client()
+        found = a.ElementFromHandle(hwnd).FindAll(4, a.CreatePropertyCondition(30003, 50030))      # documents
+        for i in range(min(found.Length, 5)):
+            url = found.GetElement(i).GetCurrentPropertyValue(30045)
+            if isinstance(url, str) and url.startswith("http"):
+                return url
+    except Exception:                     # the page is changing
+        pass
+    return ""
+
+
 def play_youtube(query):
     """Search YouTube and start the video that fits best. (ok, text)"""
     import webbrowser
@@ -484,7 +500,10 @@ def play_youtube(query):
 
     def results():
         h = user32.GetForegroundWindow()
-        return h if "youtube" in intents.fold(title(h)) else None       # any browser, e.g. Ecosia
+        if "youtube" not in intents.fold(title(h)):                     # any browser, e.g. Ecosia
+            return None
+        url = page_address(h)
+        return h if "search_query=" in url or (not url and time.time() - asked > 3) else None
     hwnd = _until(results, 8)
     if not hwnd:
         return False, "the YouTube results didn't open in front."
@@ -504,5 +523,10 @@ def play_youtube(query):
     if not c:
         return False, f"the results for {query!r} are open, but no video could be picked."
     press(c)
-    got = _until(lambda: title(hwnd) != was and title(hwnd), 5)
+
+    def playing():
+        url = page_address(hwnd)                        # the title alone may still be the search page's
+        now = title(hwnd)
+        return now if ("/watch" in url or "/shorts/" in url or not url) and now != was else None
+    got = _until(playing, 6)
     return (True, f"Playing {c.name[:90]!r}; in front: {got!r}.") if got else (False, f"pressed {c.name[:90]!r}, but it didn't open.")
