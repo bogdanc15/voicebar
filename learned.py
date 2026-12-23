@@ -1,7 +1,7 @@
 """Learned shortcuts (idea from WINDOLIVE's "Memory", MIT).
 
 When Claude handles a request using only simple, repeatable steps (open or switch
-to an app, press a key combo, type into the focused field, wait), those steps are
+to an app, press a key combo, type text, play music, arrange windows...), those steps are
 saved in learned.json. The next time you say the same thing they are replayed on
 the PC directly: no Claude call, well under a second.
 
@@ -13,12 +13,14 @@ import re
 import time
 from pathlib import Path
 
-import keyboard
-
 HERE = Path(__file__).resolve().parent
 FILE = HERE / "learned.json"
-PREFIX = "mcp__windows-mcp__"
-READ_ONLY = {"Snapshot", "Screenshot", "Scrape", "DisplayInventory", "ControlStatus"}
+PREFIX = "mcp__voicebar__"
+OLD_PREFIX = "mcp__windows-mcp__"
+# Steps that do the same thing every time. Not: click/fill (depend on the screen), open_file
+# (the newest match changes), look/read_window (the answer changes).
+REPEATABLE = {"open_app", "switch_to", "close_app", "type_text", "press", "web_search", "play_music", "play_video",
+              "window", "volume", "media"}
 WRONG = re.compile(  # matched on folded text with hyphens as spaces ("n-ai" -> "n ai")
     r"^(?:(?:no+|non|nan|nope|nah|nu|ba nu|bai nu|oops|ups)[\s,.!?]*)*"
     r"(?:(?:that'?s|that is|this is|it'?s|you did)?\s*(?:wrong|not (?:it|right|that|what i (?:said|meant|wanted|asked(?: for)?))"
@@ -61,6 +63,8 @@ class Learned:
         if FILE.exists():
             try:
                 self.data.update(json.loads(FILE.read_text(encoding="utf-8-sig")))
+                self.data["shortcuts"] = {k: v for k, v in self.data["shortcuts"].items()   # old kind: drop
+                                          if all(t in REPEATABLE or t == "wait" for t, _ in v["steps"])}
             except json.JSONDecodeError:
                 pass
 
@@ -70,29 +74,26 @@ class Learned:
     # ---- learning ---------------------------------------------------------------
     @staticmethod
     def replayable(steps):
-        """Keep only steps we can repeat safely; None if any step can't be repeated."""
+        """The steps as [tool, arguments], or None if any can't simply be repeated."""
         out = []
         for name, args in steps:
+            if name.startswith(OLD_PREFIX):
+                return None                     # mouse and screenshots depend on the screen
             if not name.startswith(PREFIX):
-                continue  # Claude's own bookkeeping (e.g. ToolSearch), not a PC action
-            name = name.replace(PREFIX, "")
-            if name in READ_ONLY:
-                continue
-            if name == "App" and args.get("mode", "launch") in ("launch", "switch") and args.get("name"):
-                out.append(["App", {"mode": args.get("mode", "launch"), "name": args["name"]}])
-            elif name == "Shortcut" and args.get("shortcut"):
-                out.append(["Shortcut", {"shortcut": args["shortcut"]}])
-            elif name == "Type" and args.get("text") and args.get("loc") in (None, "") \
-                    and args.get("label") is None:
-                out.append(["Type", {"text": args["text"],
-                                     "press_enter": str(args.get("press_enter")).lower() == "true"}])
-            elif name in ("Wait", "WaitFor"):
-                out.append(["Wait", {"seconds": min(float(args.get("duration", 1.5) or 1.5), 3.0)}])
-            else:
-                return None  # clicks, scrolling, coordinates... depend on the screen
-        while out and out[-1][0] == "Wait":
-            out.pop()
-        return out if any(s[0] != "Wait" for s in out) else None
+                continue                        # Claude's own bookkeeping, not a PC action
+            tool, args = name[len(PREFIX):], dict(args)
+            many = args.get("steps") if tool == "do" else [{"tool": tool, **args}]
+            for step in many if isinstance(many, list) else [{}]:
+                step = dict(step) if isinstance(step, dict) else {}
+                t = step.pop("tool", "")
+                if t == "wait":
+                    out.append([t, step])
+                elif (t not in REPEATABLE or (t == "volume" and step.get("level") is None)
+                        or (t == "window" and not step.get("name"))):
+                    return None
+                else:
+                    out.append([t, step])
+        return out if any(t != "wait" for t, _ in out) else None
 
     def learn(self, text, steps, reply):
         key = key_for(text)
@@ -102,41 +103,26 @@ class Learned:
         if FAILED.search(fold(reply or "").replace("-", " ")):   # in any of the three languages
             return False
         plan = self.replayable(steps)
-        if not plan or not self._can_run(plan):
+        if not plan or len(plan) > 8:
             return False
         self.data["shortcuts"][key] = {"steps": plan, "reply": reply, "learned": time.strftime("%Y-%m-%d")}
         self._save()
         return True
-
-    def _can_run(self, plan):
-        return all(self.intents.find_app(a["name"]) or a["mode"] == "switch"
-                   for n, a in plan if n == "App")
 
     # ---- replaying ----------------------------------------------------------------
     def lookup(self, text):
         return self.data["shortcuts"].get(key_for(text))
 
     def replay(self, entry):
-        import os
-        from intents import focus_window
-        plan = entry["steps"]
-        for i, (name, a) in enumerate(plan):
-            if name == "App":
-                if a["mode"] == "switch" and focus_window(a["name"]):
-                    pass
-                else:
-                    os.startfile(self.intents.find_app(a["name"]))
-                    if i < len(plan) - 1:
-                        time.sleep(1.2)  # give the app a moment before the next step
-            elif name == "Shortcut":
-                keyboard.send(a["shortcut"].lower().replace("win+", "windows+"))
-            elif name == "Type":
-                keyboard.write(a["text"], delay=0.005)
-                if a.get("press_enter"):
-                    keyboard.send("enter")
-            elif name == "Wait":
-                time.sleep(a["seconds"])
-            time.sleep(0.05)
+        """Do the steps again without Claude. None if one fails, so Claude can take over."""
+        import fast_tools
+        plan = [{"tool": t, **a} for t, a in entry["steps"]]
+        did = fast_tools.call("do", {"steps": plan})
+        if did.startswith("ERROR"):
+            return None
+        if any(t == "play_music" for t, _ in entry["steps"]):     # the song differs each time
+            import desktop
+            return "♪ " + (desktop.now_playing() or "Spotify")
         return entry.get("reply") or "Done."
 
     # ---- forgetting -------------------------------------------------------------

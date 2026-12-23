@@ -75,7 +75,7 @@ SV_FR = r"(?:(?:cherche|recherche|trouve)(?:r|s)?(?: moi)?)"
 
 L = {
     "en": dict(
-        filler_start=["yo", "hey", "hi", "hello", "ok", "okay", "so", "um", "uh", "uhm", "umm", "erm", "yeah",
+        filler_start=["yep", "voice bar", "voicebar", "yo", "hey", "hi", "hello", "ok", "okay", "so", "um", "uh", "uhm", "umm", "erm", "yeah",
                       "alright", "all right", "please", "pls", "claude", "now", "just", "bro", "dude",
                       "can you", "could you", "would you", "will you", "can u", "could u", "can you please",
                       "could you please", "i want you to", "i need you to", "i want to", "i wanna", "i'd like you to",
@@ -118,7 +118,7 @@ L = {
               r"(?: button| link| tab| option| menu| item)?",
     ),
     "es": dict(
-        filler_start=["oye", "oiga", "oigan", "hey", "hola", "eh", "em", "este", "bueno", "vale", "venga", "ok",
+        filler_start=["voice bar", "voicebar", "oye", "oiga", "oigan", "hey", "hola", "eh", "em", "este", "bueno", "vale", "venga", "ok",
                       "okay", "claude", "ahora", "ya", "a ver", "mira", "che", "wey", "guey", "bro", "tio",
                       "hermano", "mano", "parce", "amigo", "amiga", "por favor", "porfa", "porfavor", "porfis",
                       "puedes", "podes", "puede", "podrias", "podria", "pudieras", "me puedes", "me podes",
@@ -179,7 +179,7 @@ L = {
                r"|pincha en|clica en|clickea)(?: el| la)?(?: boton| enlace| pestana| opcion)? (?P<name>.+)"),
     ),
     "ro": dict(
-        filler_start=["hei", "hey", "salut", "buna", "deci", "bine", "bun", "hai da", "hai de", "hai ca", "hai",
+        filler_start=["voice bar", "voicebar", "hei", "hey", "salut", "buna", "deci", "bine", "bun", "hai da", "hai de", "hai ca", "hai",
                       "ia", "auzi", "ba", "bai", "ma", "frate", "boss", "sefu", "bro", "pai", "uite", "ok", "okay",
                       "asa", "claude", "acum", "te rog", "te rog frumos", "poti sa", "poti", "poti te rog sa",
                       "ai putea sa", "ai putea", "vrei sa", "vreau sa", "as vrea sa", "as vrea", "vreau",
@@ -237,7 +237,7 @@ L = {
                r"(?: butonul)? (?P<name>.+)"),
     ),
     "fr": dict(
-        filler_start=["salut", "bonjour", "coucou", "hey", "he", "eh", "euh", "heu", "bon", "alors", "ok", "okay",
+        filler_start=["voice bar", "voicebar", "salut", "bonjour", "coucou", "hey", "he", "eh", "euh", "heu", "bon", "alors", "ok", "okay",
                       "claude", "dis", "dis moi", "ecoute", "wesh", "frere", "frero", "mec", "bro", "maintenant",
                       "vas y", "allez", "please", "stp", "svp", "tu peux", "tu peux me", "peux tu", "peux tu me",
                       "est ce que tu peux", "est ce que tu peux me", "tu pourrais", "pourrais tu", "vous pouvez",
@@ -291,6 +291,7 @@ REPLIES = {
                 "fr": "En pause."},
     "play":    {"en": "Playing.", "es": "Reproduciendo.", "ro": "Am pornit redarea.",
                 "fr": "C'est reparti."},
+    "music": {"en": "Playing {q}.", "es": "Suena {q}.", "ro": "Se aude {q}.", "fr": "Voici {q}."},
     "next":    {"en": "Skipped to the next track.", "es": "Siguiente canción.", "ro": "Am trecut la următoarea melodie.",
                 "fr": "Chanson suivante."},
     "prev":    {"en": "Back to the previous track.", "es": "Canción anterior.", "ro": "Am revenit la melodia anterioară.",
@@ -565,6 +566,48 @@ _VOL_SET = re.compile(r"(?=.*\bvolum(?:e|en|ul)?\b)(?!.*\b(?:spotify|discord|you
                       r"(?P<n>\d{1,3}) ?(?:%|percent|por ciento|la suta|procente|pour cent)?")
 
 
+# "play Kanye West on Spotify", "pune ceva de la Drake": straight to Spotify. Without the
+# word Spotify it must say it's music ("some", "a song by"): "play Roblox" is a game.
+_MUSIC = {
+    "en": (r"(?:play|put on|put|start|(?:i want to |let me )?(?:hear|listen to))(?: me)?",
+           r"(?:some|something by|something from|music by|music from|songs? by|a song by|songs? from|the song|the album)", r"(?:on|in|from|with)"),
+    "es": (r"(?:pon|ponme|reproduce|toca|tocame|(?:quiero )?(?:escuchar|oir))",
+           r"(?:algo de|musica de|canciones de|una cancion de|la cancion(?: de)?|el album|el disco)", r"(?:en|de|desde)"),
+    "ro": (r"(?:pune|pune mi|pune ne|baga|baga mi|reda|da drumul la|(?:vreau sa )?ascult)",
+           r"(?:niste|ceva de la|ceva de|muzica de la|muzica lui|muzica de|melodii de la|o melodie de la|o piesa de la|melodia|piesa|albumul)", r"(?:pe|in|din|de pe)"),
+    "fr": (r"(?:mets|met|joue|lance|(?:je veux )?(?:ecouter|entendre))(?: moi)?",
+           r"(?:du|de la musique de|une chanson de|des chansons de|quelque chose de|la chanson|l'album|le morceau)", r"(?:sur|dans|avec)"),
+}
+_MUSIC = {ln: (re.compile(rf"{v} (?:{kind} )?(?P<q>.+?) {on} spotify"), re.compile(rf"{v} {kind} (?P<q>.+)"))
+          for ln, (v, kind, on) in _MUSIC.items()}
+_ANY_MUSIC = re.compile(r"(?:some |a |any |good |una? |algo de |o |niste |une |de la |du |des )*(?:music|songs?|something|anything|tunes"
+                        r"|musica|cancion(?:es)?|algo|muzica|melodi[ei]|piesa|ceva|musique|chansons?|son|quelque chose)")
+_NOT_MUSIC = re.compile(r"\b(?:videos?|clip\w*|youtube|film\w*|movies?|peliculas?|game|juego|joc\w*|jeu|it|this|that|asta|aia|esto|eso|ca|cela"
+                        r"|next|previous|last|siguiente|anterior|urmatoarea|suivante|liked|que me gustan|playlist ?ul meu)\b")
+
+
+def set_volume(level):
+    """Exact volume, silently; False if Windows wouldn't."""
+    try:
+        import desktop
+        return desktop.volume(level) is not None
+    except Exception:
+        return False
+
+
+def play_music(query):
+    """What plays now ('Artist - Song'), or None if it couldn't be started."""
+    import desktop
+    ok, _ = desktop.play_spotify(query)
+    return desktop.now_playing() if ok else None
+
+
+def spotify_playing():
+    """Is Spotify playing right now? (its window is then called "Artist - Song")"""
+    return any(process_name(h) == "spotify" and window_title(h).lower() not in
+               ("spotify", "spotify premium", "spotify free") for h in _windows_matching("spotify"))
+
+
 def _volume_level(low):
     """"volume to 50%", "dă volumul la 50" -> 50; "up by 10%" and app volumes -> None."""
     m = _VOL_SET.fullmatch(low)
@@ -723,6 +766,20 @@ class Intents:
                     break
         return None
 
+    def _music(self, t, low, ln):
+        """What to play on Spotify ("" = anything), or None if it isn't such a request."""
+        for rx in _MUSIC[ln]:
+            m = rx.fullmatch(low)
+            if m:
+                q = t[m.start("q"):m.end("q")].strip(" .,\"'")
+                if _ANY_MUSIC.fullmatch(m["q"]):
+                    return ""
+                if (_NOT_MUSIC.search(m["q"]) or PERSONAL.search(m["q"]) or
+                        ("spotify" not in low and self.find_app(q))):       # "play some Roblox"
+                    return None
+                return q
+        return None
+
     def _handle(self, text, ln, reply_lang):
         say = lambda key, **kw: REPLIES[key][reply_lang].format(**kw)
         c, parsed = _C[ln], self._parse(text, ln)
@@ -731,6 +788,8 @@ class Intents:
         t, low, site_first, bare, bare_obj = parsed
         for key in ("pause", "play", "next", "prev", "mute"):
             if c[key].fullmatch(bare) or (key != "play" and c[key].fullmatch(bare_obj)):
+                if key == "play" and spotify_playing():       # the key would pause it
+                    return say(key)
                 keyboard.send(MEDIA_KEYS[key])
                 return say(key)
         for key in ("vol_up", "vol_down"):
@@ -740,14 +799,20 @@ class Intents:
                 return say(key)
         level = _volume_level(low)
         if level is not None:
-            for _ in range(50):                      # each key press is 2%
-                keyboard.send("volume down")
-            for _ in range(round(level / 2)):
-                keyboard.send("volume up")
+            if not set_volume(level):
+                for _ in range(50):                  # each key press is 2%
+                    keyboard.send("volume down")
+                for _ in range(round(level / 2)):
+                    keyboard.send("volume up")
             return say("vol_set", n=level)
         if c["desktop"].fullmatch(low):
             keyboard.send("windows+d")
             return say("desktop")
+
+        q = self._music(t, low, ln)
+        if q is not None:
+            playing = play_music(q)
+            return say("music", q=playing) if playing else None
 
         for rx in c["search_site"]:
             m = rx.fullmatch(low)
@@ -815,6 +880,11 @@ class Intents:
 
 
 # ---- what's on screen (sent to Claude so it can skip a Snapshot) ---------------------
+def front_program():
+    """The program of the window in front, e.g. 'spotify'."""
+    return process_name(user32.GetForegroundWindow())
+
+
 def screen_context(limit=12):
     """'[Screen: in front: "..."; also open: "...", ...]' for the visible app windows."""
     fg = user32.GetForegroundWindow()
@@ -940,11 +1010,45 @@ def click_named(name, dry=False):
 
 
 # ---- bringing a window to the front -------------------------------------------------
+# Spoken app name -> its program, when that isn't in the window title. Needed because titles
+# change: while a song plays, Spotify's window is called "Artist - Song".
+PROGRAMS = {"google chrome": "chrome", "ecosia": "ecosiabrowser", "microsoft edge": "msedge", "edge": "msedge", "opera gx": "opera",
+            "vs code": "code", "visual studio code": "code", "file explorer": "explorer", "word": "winword",
+            "power point": "powerpnt", "powerpoint": "powerpnt", "obs": "obs64", "vlc": "vlc",
+            "task manager": "taskmgr", "roblox": "robloxplayerbeta", "steam": "steamwebhelper"}
+_SHELL = ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")    # desktop and taskbar
+
+
+def window_title(hwnd):
+    buf = ctypes.create_unicode_buffer(user32.GetWindowTextLengthW(hwnd) + 1)
+    user32.GetWindowTextW(hwnd, buf, len(buf))
+    return buf.value
+
+
+def process_name(hwnd):
+    """'spotify' for a window of Spotify.exe."""
+    k = ctypes.windll.kernel32
+    pid = wt.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    k.OpenProcess.restype = wt.HANDLE
+    h = k.OpenProcess(0x1000, False, pid.value)            # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf, n = ctypes.create_unicode_buffer(520), wt.DWORD(520)
+        ok = k.QueryFullProcessImageNameW(wt.HANDLE(h), 0, buf, ctypes.byref(n))
+        return buf.value.rsplit("\\", 1)[-1].rsplit(".", 1)[0].lower() if ok else ""
+    finally:
+        k.CloseHandle(wt.HANDLE(h))
+
+
 def _windows_matching(name):
+    """Open windows whose title has the name, or that belong to the program of that name."""
     n = _norm(name)
-    found = []
+    by_title, by_program = [], []
     if len(n) < 3:
-        return found
+        return by_title
+    program = PROGRAMS.get(n, n.replace(" ", ""))
 
     def cb(hwnd, _):
         if user32.IsWindowVisible(hwnd):
@@ -953,12 +1057,21 @@ def _windows_matching(name):
                 buf = ctypes.create_unicode_buffer(ln + 1)
                 user32.GetWindowTextW(hwnd, buf, ln + 1)
                 title = _norm(buf.value)
-                if re.search(rf"\b{re.escape(n)}\b", title) and "voicebar" not in title:
-                    found.append(hwnd)
+                cls = ctypes.create_unicode_buffer(64)
+                user32.GetClassNameW(hwnd, cls, 64)
+                if "voicebar" in title or cls.value in _SHELL:
+                    return True
+                if process_name(hwnd) == program and not user32.GetWindow(hwnd, 4):   # 4: no owner window
+                    hidden = wt.DWORD()
+                    ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(hidden), 4)
+                    if not hidden.value:
+                        by_program.append(hwnd)
+                elif re.search(rf"\b{re.escape(n)}\b", title):
+                    by_title.append(hwnd)
         return True
 
     user32.EnumWindows(EnumProc(cb), 0)
-    return found
+    return by_program or by_title
 
 
 def focus_window(name):

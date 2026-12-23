@@ -6,7 +6,7 @@ A floating voice bar at the top of your Windows screen. Click the mic, say what 
 
 Speak **English, Spanish, Romanian or French**. It works out which one you're speaking, shows what it hears live on the bar (e.g. `RO · deschide Spotify`), and if it realises halfway through that you switched language, it re-hears everything you said in the new one. Replies come back in the language you spoke.
 
-How it works: your mic → Whisper large-v3 on your PC (offline) → an instant command, a learned shortcut, or Claude Code with [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) clicking and typing for you.
+How it works: your mic → Whisper large-v3 on your PC (offline) → an instant command, a learned shortcut, or Claude Code with VoiceBar's own tools clicking and typing for you.
 
 ## Install
 
@@ -47,16 +47,31 @@ Run `uninstall.ps1` in the VoiceBar folder (right-click → Run with PowerShell)
    - show the desktop
    - press a key ("press enter", "press control s")
    - click a button by its name in the window in front ("click Send")
-2. **Learned shortcuts** (idea from WINDOLIVE): when Claude does a request with only simple steps (open an app, key combos, typing, waiting), the steps are saved in `learned.json`. Next time they replay instantly. Say **"no, that's wrong"** right after a shortcut or instant command, and it's forgotten and handed to Claude.
+   - play a song, artist or mood on Spotify ("play some Kanye West", "pune ceva de la Smiley"), and check that it really started
+2. **Learned shortcuts** (idea from WINDOLIVE): when Claude does a request with steps that can simply be repeated, they're saved in `learned.json`. Next time they replay instantly. Say **"no, that's wrong"** right after a shortcut or instant command, and it's forgotten and handed to Claude.
 3. **Early transcription** (idea from Opensky): it transcribes while you're still holding the key, so when you let go the text is usually ready at once.
 4. **Lean Claude:** VoiceBar starts Claude Code without its coding tools, default instructions or your own Claude Code settings, so each step reads ~13k tokens instead of ~79k, and it sends a list of the open windows with each request so Claude rarely needs a screenshot first.
-5. **Quick tools for Claude** (`fast_tools.py`): its own `open_app`, `switch_to`, `close_app`, `media` and `type_text` tools open apps in under a second (Windows-MCP's App tool can take 10+ s) and wait for the window to be in front before typing. "Open Calculator and work out 12 times 12" went from 52 s to 4 s.
+5. **Quick, checked tools for Claude** (`fast_tools.py`, `desktop.py`): apps, buttons and fields by name (Windows UI Automation, no mouse or screenshots), music and videos, exact volume, window layout, files. Several steps go in one `do` call, so "put Discord on the left and Spotify on the right" is one round trip. Each tool says what really happened, and key presses can be tied to a window so they never land in the wrong one.
 6. **Fast and smart** (idea from WINDOLIVE): both are Claude Sonnet 5.6. Everyday requests get quick answers. Multi-step ones, with "then", several "and"s or long requests (in any of the four languages), get more thinking, as does anything the quick one gets stuck on. Both stay running, so neither has to start up first. To use less of your Claude plan, set `claude_model` to `claude-haiku-5-5`.
 7. **One listen, four languages:** the sound is analysed once, in a window as long as your command instead of Whisper's usual 30 seconds. Then it's written out in all four languages and the version that makes the most sense wins.
 8. **No needless waiting:** commands it knows by heart are sent 0.35-0.5 s after you stop talking instead of 0.8 s.
 9. **Sounds-like matching:** "Dumă pe Discord" or "Con la canción anterior" still does what you meant.
 
-Ideas adapted from [Opensky](https://github.com/saadkamal/opensky), [WINDOLIVE](https://github.com/mustafabushra/WINDOLIVE) and [Skywin](https://github.com/Aditya-eng/Skywin), all MIT-licensed.
+Ideas adapted from [winsight-mcp](https://github.com/hegdeadithyak/winsight-mcp), [mcp-windows](https://github.com/sbroenne/mcp-windows), [Microsoft UFO](https://github.com/microsoft/UFO), [Opensky](https://github.com/saadkamal/opensky), [WINDOLIVE](https://github.com/mustafabushra/WINDOLIVE) and [Skywin](https://github.com/Aditya-eng/Skywin), all MIT-licensed.
+
+## Skills
+
+The `skills` folder has a short text file per app (Spotify, Discord, YouTube, your browser, Steam, files, documents, Windows) with the quickest way to do things there. Claude gets the ones that fit your request. Add your own `.md` file for any app:
+
+```
+---
+words: capcut, edit, montage
+apps: capcut
+---
+- New project: click "New project".
+```
+
+`words` are what you'd say, `apps` the program's name (Task Manager > Details, without `.exe`).
 
 ## Teaching it your words
 
@@ -80,11 +95,10 @@ Ideas adapted from [Opensky](https://github.com/saadkamal/opensky), [WINDOLIVE](
 | `auto_update`, `update_check_hours` | Automatic updates from GitHub releases |
 | `speak_replies` | Read answers aloud (off) |
 | `remember_minutes` | How long follow-ups keep context |
-| `allowed_tools` | Windows-MCP tools Claude may use. PowerShell, FileSystem, Registry and Process are left out on purpose |
 
 ## Safety
 
-Claude acts without asking for confirmation, so it's told never to type passwords or payment details and never to complete a purchase. The Windows-MCP tools that run commands, edit files or the registry, or kill processes are not allowed.
+Claude acts without asking for confirmation, so it's told never to type passwords or payment details and never to complete a purchase. It has no tools to run commands, edit the registry or kill processes, won't press buttons like "Buy now" or "Pay", won't type into password fields, and won't start programs or scripts found by file search.
 
 ## For developers: releasing an update
 

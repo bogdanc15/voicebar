@@ -104,7 +104,8 @@ def load_corrections():
 # Things Whisper keeps writing for casual commands, found by testing (Romanian spells English
 # words by ear). Only where the wrong version makes no sense as a command.
 FIXES = {
-    "ro": [(r"\b(?:schip|scip|skipp)\b", "skip"),
+    "ro": [(r"\bpot spune(?= (?:pe )?\w+(?: \w+)?\W*$)", "poți să pornești"),
+           (r"\b(?:schip|scip|skipp)\b", "skip"),
            (r"\b(din|de pe|pe|deschi\w*|porne\w*|închide\w*)( |-)(?:st[aei]m|steem)(?:-?(ul))?\b",
             lambda m: f"{m[1]}{m[2]}Steam" + ("-ul" if m[3] else "")),
            (r"\bporne[sșş]te[- ]?mii\b", "pornește-mi"), (r"\bdeschide[- ]?mii\b", "deschide-mi"),

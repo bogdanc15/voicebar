@@ -23,10 +23,5 @@
   "speak_replies": false,
   "remember_minutes": 5,
   "auto_update": true,
-  "update_check_hours": 4,
-  "allowed_tools": [
-    "App", "Click", "Type", "Scroll", "Move", "Shortcut", "Wait", "WaitFor",
-    "Snapshot", "Screenshot", "Scrape", "Clipboard", "MultiSelect", "MultiEdit",
-    "Notification", "DisplayInventory", "ControlStatus"
-  ]
+  "update_check_hours": 4
 }

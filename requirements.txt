@@ -8,4 +8,3 @@ pillow==13.0.0
 uiautomation==2.0.29
 pystray==0.19.5
 pywin32==312
-uv==0.14.0
