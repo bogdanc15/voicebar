@@ -72,7 +72,7 @@ try {
     }
 
     # 4. A small speech model to start with; VoiceBar gets the best one while you use it --------
-    Step 'Downloading a small speech model (about 480 MB)'
+    Step 'Downloading a small speech model (about 250 MB)'
     Run .venv\Scripts\python.exe -c "import json; from speech import Recognizer; r = Recognizer(json.load(open('config.json', encoding='utf-8-sig'))); print('Speech model ready on the', r.device.upper())"
 
     # 5. Shortcuts and start ------------------------------------------------------------------

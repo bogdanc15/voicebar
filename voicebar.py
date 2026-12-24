@@ -916,6 +916,11 @@ def main():
         that helps it."""
         from speech import HISTORY
         FLUENT["yes"] = talks_fluently(HISTORY)
+        try:
+            if r.newer_small():
+                print("Got VoiceBar's own small speech model.")
+        except Exception as e:
+            print(f"(the new small speech model isn't here yet: {e})")
         if r.better:
             upgrade_model(r)
         try:

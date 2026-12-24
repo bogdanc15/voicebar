@@ -6,13 +6,13 @@ A floating voice bar at the top of your Windows screen. Click the mic, say what 
 
 Speak **English, Spanish, Romanian or French**. It works out which one you're speaking, shows what it hears live on the bar (e.g. `RO · deschide Spotify`), and if it realises halfway through that you switched language, it re-hears everything you said in the new one. Replies come back in the language you spoke.
 
-How it works: your mic → Whisper large-v3 on your PC (offline) → an instant command, a learned shortcut, or Claude Code with VoiceBar's own tools clicking and typing for you.
+How it works: your mic → Whisper on your PC, offline (large-v3 on an NVIDIA card, VoiceBar's own trained small model on the processor) → an instant command, a learned shortcut, or Claude Code with VoiceBar's own tools clicking and typing for you.
 
 ## Install
 
 1. Download **VoiceBar.exe** from the [latest release](../../releases/latest) and run it.
    Windows SmartScreen may warn about an unknown app: click **More info → Run anyway**.
-2. Click **Install**. It gets the app, a small speech model and Claude Code at the same time, about 640 MB (870 MB if you don't have Claude Code yet). If the connection drops, it carries on where it stopped.
+2. Click **Install**. It gets the app, a small speech model and Claude Code at the same time, about 400 MB (630 MB if you don't have Claude Code yet). If the connection drops, it carries on where it stopped.
 
 That's it, no account needed to install: the bar appears at the top of your screen, and starts with Windows. The full speech model for your PC then downloads **while you already use VoiceBar** and takes over by itself; the settings panel shows how far it is. Nothing else on your PC is changed: VoiceBar has its own private Python in its folder.
 
@@ -125,3 +125,5 @@ Everyone's VoiceBar picks up the release within a few hours.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+VoiceBar's own small speech model is [Whisper small](https://github.com/openai/whisper) (MIT, OpenAI) with extra training on computer-made voice commands and on [FLEURS](https://huggingface.co/datasets/google/fleurs) (Google, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). No recordings from VoiceBar users were used.

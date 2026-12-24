@@ -230,6 +230,10 @@ def _free_memory():
 
 
 # ---- the recogniser ----------------------------------------------------------------
+# the same few letters or words at least five times in a row
+LOOP = re.compile(r"(\w[^\n]{1,40}?)(?:[\s,.!?-]*\1){4,}", re.I)
+
+
 class Recognizer:
     WORDS = 8.0        # weight of "the words make sense" against "sounds like this language"
     DOUBT = -0.4       # confidence below this: listen again with a longer window
@@ -257,9 +261,7 @@ class Recognizer:
         this PC can do better once something is downloaded: see upgrade()."""
         import packs
         best, turbo = self.cfg.get("speech_model", "large-v3"), "large-v3-turbo"
-        small = self.cfg.get("whisper_cpu_model", "small")
-        if small.endswith(".en") and self.languages != ["en"]:
-            small = small[:-3]           # English-only models can't do Spanish or Romanian
+        small = packs.small(self.cfg, self.languages)
         self.better = None
         gpu = self.cfg.get("whisper_device", "auto") != "cpu" and packs.nvidia_memory() >= 3500
         if gpu and packs.gpu_libraries():
@@ -316,12 +318,25 @@ class Recognizer:
             self.device, self.better = device, None
         return name
 
+    def newer_small(self):
+        """A copy from before 1.4 has the original small model: get ours and use that instead.
+        True if it changed something."""
+        import packs
+        if packs.small(self.cfg, self.languages) != "small":
+            return False
+        path = packs.ensure("voicebar-small")
+        if not packs.local("voicebar-small"):
+            return False
+        if self.device == "cpu" and not self.cfg.get("cpu_turbo"):
+            model = self._open(path, "cpu")
+            with self.lock:
+                self._use(model)
+        return True
+
     def add_helper(self):
         """Load the small model on the processor next to the main one. False if there's no point."""
         import packs
-        small = self.cfg.get("whisper_cpu_model", "small")
-        if small.endswith(".en") and self.languages != ["en"]:
-            small = small[:-3]
+        small = packs.small(self.cfg, self.languages)
         if self.cfg.get("cpu_helper", True) is False or (os.cpu_count() or 1) < 4 or _free_memory() < 3e9:
             return False
         if self.device == "cpu" and not self.cfg.get("cpu_turbo"):
@@ -357,8 +372,10 @@ class Recognizer:
                                        task="transcribe", language=lang)
         return self.tok[lang]
 
-    def _decode(self, enc, langs, hint):
-        """{lang: (text, confidence, chance it's not speech)}, all languages in one batch."""
+    def _decode(self, enc, langs, hint, frames=3000):
+        """{lang: (text, confidence, chance it's not speech)}, all languages in one batch.
+        `frames`: how long the speech is, in 10 ms steps; nobody says more than 16 pieces of text
+        a second, and one language stuck in a loop would keep all of them waiting."""
         import ctranslate2
         from faster_whisper.transcribe import get_suppressed_tokens
         prompts = []
@@ -371,13 +388,15 @@ class Recognizer:
             enc = ctranslate2.StorageView.from_array(np.repeat(one, len(langs), axis=0))
         results = self.model.model.generate(
             enc, prompts, beam_size=1, return_scores=True, return_no_speech_prob=True,
-            max_length=self.model.max_length,
+            max_length=min(self.model.max_length, max(map(len, prompts)) + 24 + frames * 16 // 100),
             suppress_tokens=get_suppressed_tokens(self._tokenizer(langs[0]), [-1]))
         out = {}
         for l, r in zip(langs, results):
             ids = r.sequences_ids[0]
             text = self._tokenizer(l).decode(ids).strip()
             conf = r.scores[0] * len(ids) / (len(ids) + 1) if text else -9.0
+            if LOOP.search(text):
+                conf -= 3.0                  # it's always very sure of a repetition
             out[l] = (text, conf, r.no_speech_prob)
         return out
 
@@ -394,10 +413,10 @@ class Recognizer:
         total = sum(p.values())
         # Always all languages: it costs ~15% more than one, and even a "99% sure" detection
         # was wrong on some short Romanian commands.
-        heard = self._decode(enc, self.languages, names if names and self.languages == ["en"] else hint)
+        heard = self._decode(enc, self.languages, names if names and self.languages == ["en"] else hint, feats.shape[-1])
         best = max(heard, key=lambda l: math.log(p[l] / total) + self.WORDS * heard[l][1])
         if names and best == "en" and len(self.languages) > 1:
-            again = self._decode(enc, ["en"], names)["en"]
+            again = self._decode(enc, ["en"], names, feats.shape[-1])["en"]
             if again[0] and again[1] > heard["en"][1] - 0.3:
                 return best, again
         return best, heard[best]

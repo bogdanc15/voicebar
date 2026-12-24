@@ -30,6 +30,11 @@ PACKS = {
         "ours": {"model.bin": (819451001, "f7dba4a56b0d641cf19b04e35e7cccddf1566fe67b8f3a4d6486c6639cc787f7")},
         "ours_more": ["config.json", "tokenizer.json", "vocabulary.json", "preprocessor_config.json"],
         "theirs": "mobiuslabsgmbh/faster-whisper-large-v3-turbo", "theirs_size": 1618000000},
+    # "small" after extra lessons in spoken commands (Romanian, French, Spanish, English), 8-bit.
+    "voicebar-small": {
+        "ours": {"model.bin": (244612629, "e6a0d0d5d283057f04ab27cd90fdf4b96bd47920ca58cfa3a5fca5ef7b0c0ff7")},
+        "ours_more": ["config.json", "tokenizer.json", "vocabulary.json"],
+        "theirs": "", "theirs_size": 0},
     "small": {
         "ours": {}, "ours_more": [],
         "theirs": "Systran/faster-whisper-small", "theirs_size": 483546902,
@@ -50,6 +55,16 @@ def local(name):
         return download_model(name, local_files_only=True)
     except Exception:
         return None
+
+
+def small(cfg, languages):
+    """The small model to use on the processor: ours if it's here, else the original if that is."""
+    name = cfg.get("whisper_cpu_model", "small")
+    if name.endswith(".en") and languages != ["en"]:
+        name = name[:-3]                     # English-only models can't do Spanish or Romanian
+    if name != "small":
+        return name                          # someone chose their own
+    return "voicebar-small" if local("voicebar-small") or not local("small") else "small"
 
 
 def _fetch(url, dest, size=None, sha=None, progress=None):
@@ -114,6 +129,8 @@ def ensure(name, progress=None):
         for f, (size, sha) in pack["ours"].items():
             _fetch(base + f, folder / f, size, sha, share(size))
     except (urllib.error.HTTPError, FileNotFoundError):
+        if name == "voicebar-small":
+            return ensure("small", progress)
         if "theirs_files" not in pack:
             from faster_whisper.utils import download_model
             return download_model(name)

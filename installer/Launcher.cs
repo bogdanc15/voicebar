@@ -68,9 +68,9 @@ class Installer
 {
     const string Repo = "__REPO__", UvVersion = "0.14.0";
     const string UvHash = "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f";
-    const string Small = "https://huggingface.co/Systran/faster-whisper-small/resolve/main/";
-    const string SmallHash = "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671";
-    const long SmallSize = 483546902;
+    const string Small = "https://github.com/" + Repo + "/releases/download/models-1/voicebar-small.";
+    const string SmallHash = "e6a0d0d5d283057f04ab27cd90fdf4b96bd47920ca58cfa3a5fca5ef7b0c0ff7";
+    const long SmallSize = 244612629;
     static readonly string[] Keep = { ".venv", "history", "config.json", "vocabulary.txt", "corrections.json",
         "learned.json", "voicebar.log", "mcp.json", ".git", "models", "python", "uv.exe", "VoiceBar.exe" };
     public readonly string Dir;
@@ -143,12 +143,12 @@ class Installer
     // ---- lane 2: a small speech model to start with -------------------------------------------
     void GetEars()
     {
-        string d = In("models", "small");
+        string d = In("models", "voicebar-small");
         Directory.CreateDirectory(d);
         if (!File.Exists(Path.Combine(d, "ready")))
         {
             helper.WaitOne(20000);       // the small helper first, or this big file takes all its bandwidth
-            foreach (string f in new[] { "config.json", "tokenizer.json", "vocabulary.txt" }) Download(Small + f, Path.Combine(d, f), 0, null, null);
+            foreach (string f in new[] { "config.json", "tokenizer.json", "vocabulary.json" }) Download(Small + f, Path.Combine(d, f), 0, null, null);
             Download(Small + "model.bin", Path.Combine(d, "model.bin"), SmallSize, SmallHash, have => {
                 Ears.Share = 0.99 * have / SmallSize; Ears.Note = have / 1000000 + " / " + SmallSize / 1000000 + " MB"; });
             File.WriteAllText(Path.Combine(d, "ready"), "ok");
@@ -446,7 +446,7 @@ class Launcher : Window
 
     public void State(string s, string detail)
     {
-        if (s == "fresh") Show(s, Text.Get("tag"), Text.Get("size", Installer.ClaudePath() == null ? 870 : 640), Text.Get("install"), "note");
+        if (s == "fresh") Show(s, Text.Get("tag"), Text.Get("size", Installer.ClaudePath() == null ? 630 : 400), Text.Get("install"), "note");
         if (s == "installing") Show(s, Text.Get("tag"), "", "", "note");
         if (s == "running") Show(s, Text.Get("running"), inst.Connected ? "" : Text.Get("connect"), Text.Get("stop"), "folder", "repair", "remove");
         if (s == "stopped") Show(s, Text.Get("stopped"), "", Text.Get("start"), "folder", "repair", "remove");
@@ -488,7 +488,7 @@ class Launcher : Window
     public void Picture(string s, string file)
     {
         tick.Stop();
-        inst.App.Share = 0.6; inst.App.Note = Text.Get("packages"); inst.Ears.Share = 0.55; inst.Ears.Note = "266 / 483 MB";
+        inst.App.Share = 0.6; inst.App.Note = Text.Get("packages"); inst.Ears.Share = 0.55; inst.Ears.Note = "134 / 244 MB";
         inst.Brain.Share = 1; inst.Brain.Done = true; inst.Brain.Note = Text.Get("done");
         State(s, "Python 3.14"); time = 1.3;
         for (int k = 0; k < 200; k++) Draw();
