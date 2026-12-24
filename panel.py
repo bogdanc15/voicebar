@@ -8,6 +8,7 @@ The rows come from a function (so values are always current), each a dict:
   {"type": "toggle", "title", "sub", "value", "set"}
   {"type": "info",   "title", "value", "action" (optional)}
   {"type": "footer", "text", "link", "action"}
+  {"type": "account", "on", "letter", "title", "sub", "sub_bad", "buttons": [(label, action, look)], "link": (label, action)}
 """
 import tkinter as tk
 
@@ -20,6 +21,9 @@ ROW_HI = "#2a3140"
 TRACK = "#171b22"
 OPTION_HI = "#2c3442"
 LINE = "#2c323e"
+GREEN = "#34c37a"
+BAD = "#f28b82"
+LOOKS = {"main": (B.BLUE, "#5595ff", "#ffffff"), "quiet": ("#2c3442", "#3a4456", B.FG), "bad": ("#5a2b30", "#74363c", "#ffd9d6")}
 HEIGHTS = {"choice": 66, "toggle": 50, "info": 42, "footer": 44}
 
 
@@ -81,7 +85,8 @@ class Panel:
         bar, s = self.bar, self.bar.s
         rows = self.rows_fn()
         W, m, pad = bar.W, int(14 * s), int(16 * s)
-        H = int(sum(HEIGHTS[r["type"]] for r in rows) * s + 12 * s)
+        height = lambda r: (90 if r.get("link") else 64) if r["type"] == "account" else HEIGHTS[r["type"]]
+        H = int(sum(height(r) for r in rows) * s + 12 * s)
         img = B.pill_image(W, H, m, radius=int(16 * s))
         shapes = Image.new("RGBA", (img.size[0] * SS, img.size[1] * SS), (0, 0, 0, 0))
         ds = ImageDraw.Draw(shapes)
@@ -96,12 +101,44 @@ class Panel:
 
         y = m + int(6 * s)
         for i, r in enumerate(rows):
-            h = int(HEIGHTS[r["type"]] * s)
+            h = int(height(r) * s)
             x0, x1 = m + int(6 * s), m + W - int(6 * s)
             if i and r["type"] != "footer":
                 ds.line([(m + pad) * SS, y * SS, (m + W - pad) * SS, y * SS], fill=LINE, width=SS)
             kind = r["type"]
-            if kind == "choice":
+            if kind == "account":
+                ask = len(r["buttons"]) > 1          # a question: its answers go on their own line
+                mid, d = y + int((24 if ask else 32) * s), 0 if ask else int(34 * s)
+                line2 = y + int((64 if ask else 70) * s)
+                if not ask:
+                    ds.ellipse([(m + pad) * SS, (mid - d // 2) * SS, (m + pad + d) * SS, (mid + d // 2) * SS],
+                               fill=B.BLUE if r["on"] else TRACK, outline=None if r["on"] else B.EDGE, width=SS)
+                    text(m + pad + d // 2, mid, r["letter"] if r["on"] else "?", self.f_title, "#ffffff" if r["on"] else B.DIM, "mm")
+                    if r["on"]:                          # the green "connected" dot, cut out of the circle
+                        k, cx, cy = int(5 * s), m + pad + d - int(4 * s), mid + d // 2 - int(4 * s)
+                        ds.ellipse([(cx - k - 2) * SS, (cy - k - 2) * SS, (cx + k + 2) * SS, (cy + k + 2) * SS], fill=B.PILL)
+                        ds.ellipse([(cx - k) * SS, (cy - k) * SS, (cx + k) * SS, (cy + k) * SS], fill=GREEN)
+                bx = m + W - pad
+                for j, (label, act, look) in reversed(list(enumerate(r["buttons"]))):
+                    bw, bh, key = int(self.f_opt.getlength(label)) + int(22 * s), int(28 * s), (i, j)
+                    plain, hi, col = LOOKS[look]
+                    by = line2 if ask else mid
+                    box(bx - bw, by - bh // 2, bx, by + bh // 2, bh // 2, hi if self.hover == key else plain)
+                    text(bx - bw // 2, by, label, self.f_opt, col, "mm")
+                    hits.append((bx - bw, by - bh // 2, bx, by + bh // 2, key, (act, ())))
+                    bx -= bw + int(6 * s)
+                tx = m + pad + d + int(11 * s)
+                room = bx - tx - int(6 * s)
+                if ask:
+                    tx, room = m + pad, W - 2 * pad
+                text(tx, mid - int(9 * s), self._fit(r["title"], self.f_title, room), self.f_title, B.FG)
+                text(tx, mid + int(10 * s), self._fit(r["sub"], self.f_sub, room), self.f_sub, BAD if r["sub_bad"] else B.DIM)
+                if r.get("link"):
+                    label, act = r["link"]
+                    key, ly = (i, "link"), line2
+                    text(tx, ly, label, self.f_sub, "#7fb0ff" if self.hover == key else B.BLUE)
+                    hits.append((tx - int(4 * s), ly - int(11 * s), tx + int(self.f_sub.getlength(label)) + int(6 * s), ly + int(11 * s), key, (act, ())))
+            elif kind == "choice":
                 text(m + pad, y + int(17 * s), r["title"], self.f_title, B.FG)
                 if r.get("hint"):
                     tw = self.f_title.getlength(r["title"])
@@ -171,6 +208,15 @@ class Panel:
         self.origin = (px - m, py - m)
         self.hits = hits
         B.show_image(self.hwnd, img, px - m, py - m)
+
+    @staticmethod
+    def _fit(t, font, room):
+        """Shorten a long e-mail address instead of drawing over the button."""
+        if font.getlength(t) <= room:
+            return t
+        while t and font.getlength(t + "\u2026") > room:
+            t = t[:-1]
+        return t + "\u2026"
 
     # ---- mouse ----------------------------------------------------------------
     def _hit(self, e):

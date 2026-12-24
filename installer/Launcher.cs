@@ -1,4 +1,4 @@
-// VoiceBar.exe: one small file that installs, connects, starts, repairs and removes VoiceBar.
+// VoiceBar.exe: one small file that installs, starts, repairs and removes VoiceBar.
 //
 // Quick install: three things are downloaded at the same time (the app with its own private
 // Python, a small speech model, Claude Code), each checked, and VoiceBar starts as soon as they're
@@ -45,9 +45,7 @@ static class Text
         {"wait",    new[]{"Waiting", "În așteptare", "En espera", "En attente"}},
         {"done",    new[]{"Ready", "Gata", "Listo", "Prêt"}},
         {"packages",new[]{"Installing", "Se instalează", "Instalando", "Installation"}},
-        {"signin",  new[]{"Connect Claude", "Conectează Claude", "Conectar Claude", "Connecter Claude"}},
-        {"signin2", new[]{"Your browser opens. Approve VoiceBar there with your Claude account, then come back.", "Se deschide browserul. Aprobă acolo cu contul tău Claude, apoi revino.", "Se abre el navegador. Apruébalo con tu cuenta de Claude y vuelve.", "Votre navigateur s'ouvre. Approuvez avec votre compte Claude, puis revenez."}},
-        {"signing", new[]{"Waiting for your approval in the browser", "Aștept aprobarea ta în browser", "Esperando tu aprobación en el navegador", "En attente de votre approbation"}},
+        {"connect", new[]{"To use your Claude plan: hover over the bar, click the cog, then Connect Claude.", "Ca să folosești planul tău Claude: treci cu mouse-ul peste bară, apasă rotița, apoi Connect Claude.", "Para usar tu plan de Claude: pasa el ratón por la barra, pulsa el engranaje y luego Connect Claude.", "Pour utiliser votre abonnement Claude : survolez la barre, cliquez sur la roue, puis Connect Claude."}},
         {"start",   new[]{"Start VoiceBar", "Pornește VoiceBar", "Iniciar VoiceBar", "Lancer VoiceBar"}},
         {"stop",    new[]{"Stop", "Oprește", "Detener", "Arrêter"}},
         {"running", new[]{"Listening for Ctrl + Space", "Ascultă la Ctrl + Space", "Escucha con Ctrl + Space", "À l'écoute : Ctrl + Espace"}},
@@ -58,7 +56,6 @@ static class Text
         {"remove2", new[]{"Remove VoiceBar and everything in its folder, including your recordings and corrections?", "Ștergi VoiceBar și tot ce e în folderul lui, inclusiv înregistrările și corecturile tale?", "¿Quitar VoiceBar y todo lo de su carpeta, incluidas tus grabaciones y correcciones?", "Supprimer VoiceBar et tout son dossier, y compris vos enregistrements et corrections ?"}},
         {"failed",  new[]{"That didn't work", "Nu a mers", "No ha funcionado", "Ça n'a pas marché"}},
         {"retry",   new[]{"Try again", "Încearcă din nou", "Reintentar", "Réessayer"}},
-        {"trouble", new[]{"Browser didn't open?", "Nu s-a deschis browserul?", "¿No se abrió el navegador?", "Le navigateur ne s'ouvre pas ?"}},
         {"note",    new[]{"Unofficial. Uses your own Claude plan.", "Neoficial. Folosește planul tău Claude.", "No oficial. Usa tu propio plan de Claude.", "Non officiel. Utilise votre abonnement Claude."}},
     };
     public static int Lang = Math.Max(0, Array.IndexOf(new[] { "en", "ro", "es", "fr" }, CultureInfo.CurrentUICulture.TwoLetterISOLanguageName));
@@ -175,21 +172,20 @@ class Installer
             Brain.Note = Text.Get("packages");
             using (var t = new Timer(_ => { Brain.Share += (0.95 - Brain.Share) * 0.02; }, null, 500, 500))
                 Exec("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command \"irm https://claude.ai/install.ps1 | iex\"", null);
-            if (ClaudePath() == null) throw new Exception("Claude Code (claude.ai/install.ps1)");
+            // No luck? VoiceBar works without it, and gets it when you press Connect Claude.
         }
         Finish(Brain);
     }
-    public static bool SignedIn()
+    // Connecting an account isn't part of installing: that's a button in VoiceBar's settings (account.py).
+    // It keeps its own sign-in here, apart from Claude Code's, so uninstalling can take it away.
+    static readonly string Own = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".voicebar");
+    public bool Connected { get { try { return Regex.IsMatch(File.ReadAllText(In("config.json")), "\"claude_account\"\\s*:\\s*\"(own|shared)\"") || File.Exists(In("mcp.json")) && !File.ReadAllText(In("config.json")).Contains("claude_account"); } catch (IOException) { return false; } } }
+    static void ForgetAccount()
     {
-        string c = ClaudePath(), text;
-        if (c == null) return false;
-        try { text = Exec(c, "auth status", null).Item2; } catch { return false; }
-        return Regex.IsMatch(text, "\"loggedIn\"\\s*:\\s*true");
-    }
-    // Claude's own sign-in opens the browser; nothing about the account passes through here.
-    public static Process SignIn(bool visible)
-    {
-        return Process.Start(new ProcessStartInfo(ClaudePath(), "auth login") { UseShellExecute = false, CreateNoWindow = !visible });
+        string dir = Path.Combine(Own, "claude");
+        if (!Directory.Exists(dir)) return;
+        try { if (ClaudePath() != null) Exec(ClaudePath(), "auth logout", new Dictionary<string, string> { { "CLAUDE_CONFIG_DIR", dir } }); } catch { }
+        try { Directory.Delete(Own, true); } catch { }
     }
 
     // ---- running, repairing, removing ------------------------------------------------------------
@@ -215,6 +211,7 @@ class Installer
     {
         Stop();
         Shortcuts(true);
+        ForgetAccount();
         RemoveFiles();
     }
     public void RemoveFiles()
@@ -368,7 +365,6 @@ class Launcher : Window
     readonly FrameworkElement root;
     string state = "";
     double shown, time;
-    Process signIn;
 
     T Find<T>(string n) where T : class { return root.FindName(n) as T; }
     static Brush Hex(string h) { var b = (Brush)new BrushConverter().ConvertFromString(h); b.Freeze(); return b; }
@@ -386,7 +382,7 @@ class Launcher : Window
         Find<Button>("Min").Click += (s, e) => WindowState = WindowState.Minimized;
         Find<Button>("Go").Click += (s, e) => Press();
         PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape && state != "installing") Close(); };
-        Closing += (s, e) => { inst.Cancel(); try { if (signIn != null && !signIn.HasExited) signIn.Kill(); } catch { } };
+        Closing += (s, e) => { inst.Cancel(); };
         var wave = Find<Canvas>("Wave");
         for (int k = 0; k < Bars; k++)
         {
@@ -413,7 +409,7 @@ class Launcher : Window
     {
         double goal = state == "installing" || state == "error" ? Share : state == "fresh" ? 0 : state == "stopped" ? 0 : 1;
         shown += (goal - shown) * (still ? 1 : 0.08);
-        double move = still ? 0 : state == "running" ? 1 : state == "installing" || state == "signing" ? 0.6 : 0.25;
+        double move = still ? 0 : state == "running" ? 1 : state == "installing" ? 0.6 : 0.25;
         for (int k = 0; k < Bars; k++)
         {
             double x = (double)k / (Bars - 1), hump = Math.Pow(Math.Sin(Math.PI * (0.06 + 0.88 * x)), 1.3);
@@ -452,20 +448,15 @@ class Launcher : Window
     {
         if (s == "fresh") Show(s, Text.Get("tag"), Text.Get("size", Installer.ClaudePath() == null ? 870 : 640), Text.Get("install"), "note");
         if (s == "installing") Show(s, Text.Get("tag"), "", "", "note");
-        if (s == "signin") Show(s, Text.Get("signin"), Text.Get("signin2"), Text.Get("signin"), "note");
-        if (s == "signing") Show(s, Text.Get("signin"), Text.Get("signing"), "", "trouble");
-        if (s == "running") Show(s, Text.Get("running"), "", Text.Get("stop"), "folder", "repair", "remove");
+        if (s == "running") Show(s, Text.Get("running"), inst.Connected ? "" : Text.Get("connect"), Text.Get("stop"), "folder", "repair", "remove");
         if (s == "stopped") Show(s, Text.Get("stopped"), "", Text.Get("start"), "folder", "repair", "remove");
         if (s == "error") Show(s, Text.Get("failed"), detail, Text.Get("retry"), "note");
     }
 
-    public async void Begin()
+    public void Begin()
     {
         if (!inst.Installed) { State("fresh", ""); return; }
-        State("stopped", "");
-        if (inst.Running().Length > 0) { State("running", ""); return; }
-        Find<Button>("Go").IsEnabled = false;             // while it checks the sign-in
-        if (await Task.Run(() => Installer.SignedIn())) StartApp(); else State("signin", "");
+        if (inst.Running().Length > 0) State("running", ""); else StartApp();
     }
     void StartApp() { inst.Start(); State("running", ""); }
 
@@ -475,22 +466,12 @@ class Launcher : Window
         try { await inst.Run(); }
         catch (Exception e) { State("error", e.Message.Length > 160 ? e.Message.Substring(0, 160) : e.Message); return; }
         await Task.Run(() => inst.Shortcuts(false));
-        if (await Task.Run(() => Installer.SignedIn())) StartApp(); else State("signin", "");
-    }
-
-    async void SignIn(bool visible)
-    {
-        State("signing", "");
-        var mine = signIn = Installer.SignIn(visible);
-        await Task.Run(() => mine.WaitForExit());
-        if (mine != signIn) return;                       // replaced by the visible one
-        if (await Task.Run(() => Installer.SignedIn())) StartApp(); else State("signin", "");
+        StartApp();
     }
 
     async void Press()
     {
         if (state == "fresh" || state == "error") Install();
-        else if (state == "signin") SignIn(false);
         else if (state == "stopped") StartApp();
         else if (state == "running") { State("stopped", ""); await Task.Run(() => inst.Stop()); }
     }
@@ -498,7 +479,6 @@ class Launcher : Window
     async void Link(string key)
     {
         if (key == "folder") Process.Start("explorer.exe", "\"" + inst.Dir + "\"");
-        if (key == "trouble") { var old = signIn; signIn = null; try { if (!old.HasExited) old.Kill(); } catch { } SignIn(true); }
         if (key == "repair") { await Task.Run(() => inst.Stop()); File.Delete(inst.In("ready")); Install(); }
         if (key == "remove" && MessageBox.Show(this, Text.Get("remove2"), "VoiceBar", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
         { await Task.Run(() => inst.Remove()); Close(); }

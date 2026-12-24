@@ -99,6 +99,40 @@ def apply(rel, log=print):
     return app_info()["version"]
 
 
+def _exe_version(path):
+    import win32api
+    v = win32api.GetFileVersionInfo(str(path), "\\")
+    return (v["FileVersionMS"] >> 16, v["FileVersionMS"] & 0xFFFF, v["FileVersionLS"] >> 16)
+
+
+def refresh_launcher(log=print):
+    """VoiceBar.exe isn't part of the source, so an update leaves the old one behind: fetch the
+    one that belongs to this version, checked against the SHA-256 GitHub lists for it."""
+    exe, info = HERE / "VoiceBar.exe", app_info()
+    if not exe.exists() or _exe_version(exe) >= _version(info["version"]):
+        return False
+    rel = json.loads(_get(f"https://api.github.com/repos/{info['repo']}/releases/tags/v{info['version']}"))
+    asset = next((a for a in rel.get("assets", []) if a["name"] == "VoiceBar.exe"), None)
+    if not asset or not str(asset.get("digest", "")).startswith("sha256:"):
+        return False
+    import hashlib
+    data = _get(asset["browser_download_url"], timeout=120)
+    if hashlib.sha256(data).hexdigest() != asset["digest"][7:]:
+        log("(the new VoiceBar.exe arrived damaged; keeping the old one)")
+        return False
+    new, old = exe.with_suffix(".exe.new"), exe.with_suffix(".exe.old")
+    new.write_bytes(data)
+    old.unlink(missing_ok=True)
+    exe.replace(old)                          # works even while its window is open
+    new.replace(exe)
+    try:
+        old.unlink()
+    except OSError:
+        pass                                  # open right now: gone next time
+    log("VoiceBar.exe is up to date.")
+    return True
+
+
 def restart():
     """Start a fresh copy (it waits for this one to exit) and quit."""
     import os

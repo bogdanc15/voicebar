@@ -19,6 +19,8 @@ import keyboard
 import numpy as np
 import sounddevice as sd
 
+from account import CONNECT_FIRST, LOST, Account, find_claude
+
 HERE = Path(__file__).resolve().parent
 CFG = json.loads((HERE / "config.json").read_text(encoding="utf-8-sig"))
 # Settings files from before 1.2 name the models that were the defaults then.
@@ -51,22 +53,13 @@ def single_instance():
     sys.exit(0)
 
 
-def _find_claude():
-    import shutil
-    for c in (shutil.which("claude"), Path.home() / ".local" / "bin" / "claude.exe"):
-        if c and Path(c).exists():
-            return str(c)
-    raise SystemExit("Claude Code (claude.exe) not found. Run setup.ps1 first.")
-
-
-CLAUDE = _find_claude()
 # Load VoiceBar's tools up front instead of Claude looking them up on first use
 # (saves a round trip per session).
 os.environ["ENABLE_TOOL_SEARCH"] = "false"
 
 
 SETTINGS_KEYS = ("languages", "claude_mode", "auto_send_after_silence", "live_transcript",
-                 "instant_commands", "learn_shortcuts", "show_in", "cpu_turbo")
+                 "instant_commands", "learn_shortcuts", "show_in", "cpu_turbo", "claude_account", "welcomed")
 
 
 def save_settings():
@@ -79,6 +72,9 @@ def save_settings():
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
+
+
+ACCOUNT = Account(CFG, save_settings)       # before mcp_config() writes mcp.json: it looks for it
 
 
 def mcp_config():
@@ -259,8 +255,11 @@ class Claude:
         threading.Thread(target=self._idle_reset, daemon=True).start()
 
     def start(self):
+        exe = find_claude()
+        if not ACCOUNT.connected or not exe:
+            return                           # nobody signed in: Router.connect() starts it later
         cmd = [
-            CLAUDE, "-p",
+            exe, "-p",
             "--input-format", "stream-json",
             "--output-format", "stream-json", "--verbose",
             "--model", self.model,
@@ -280,7 +279,7 @@ class Claude:
         ]
         # Without these, Claude Code does some extra work after each answer (e.g. suggesting
         # a next prompt) and only then says it's done: 0.7-1.5 s of waiting per command.
-        env = dict(os.environ, CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION="false",
+        env = dict(ACCOUNT.env(), CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION="false",
                    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
         proc = subprocess.Popen(
             cmd, cwd=HERE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -314,8 +313,10 @@ class Claude:
                 self.start()
 
     def run(self, text):
-        if self.proc.poll() is not None:
+        if self.proc is None or self.proc.poll() is not None:
             self.start()
+        if self.proc is None:
+            raise NotConnected
         proc, lines = self.proc, self.lines
         self.busy, self.cancelled = True, False
         try:
@@ -330,6 +331,8 @@ class Claude:
                     self.start()
                     if self.cancelled:
                         return "Stopped."
+                    if not ACCOUNT.connected:        # signed out in the middle of it
+                        raise NotConnected
                     return f"Something went wrong: {other.strip()[:200] or 'Claude exited.'}"
                 try:
                     ev = json.loads(line)
@@ -349,6 +352,8 @@ class Claude:
                             self.last_steps.append(step)
                 if ev.get("type") == "result":
                     self.last_used = time.time()
+                    if ev.get("is_error") and LOST.search(ev.get("result") or ""):
+                        raise NotConnected
                     return (ev.get("result") or "Done.").strip()
         except OSError:
             self.start()
@@ -357,15 +362,20 @@ class Claude:
             self.busy = False
 
     def cancel(self):
-        if self.busy:
+        if self.busy and self.proc:
             self.cancelled = True
             self._kill(self.proc)
             return True
         return False
 
     def close(self):
-        if self.proc:
-            self._kill(self.proc)
+        proc, self.proc = self.proc, None
+        if proc:
+            self._kill(proc)
+
+
+class NotConnected(Exception):
+    """There's no Claude account to ask."""
 
 
 # Words nobody ends a sentence with: you're still thinking, so it waits longer.
@@ -541,7 +551,16 @@ class Router:
     def cancel(self):
         return any([c.cancel() for c in (self.fast, self.smart) if c])
 
+    def connect(self):
+        """An account was connected: get both ready, with nothing from before."""
+        self.history = []
+        for c in (self.fast, self.smart):
+            if c:
+                c.seen = 0
+                c.start()
+
     def close(self):
+        self.history = []
         for c in (self.fast, self.smart):
             if c:
                 c.close()
@@ -762,6 +781,8 @@ def main():
             memory.forget(wrong_req)
             last_fast["text"] = None
             print(f"(forgot the shortcut for {wrong_req!r}; asking Claude)")
+            if not ACCOUNT.connected:
+                return no_claude(lang), "no claude"
             return router.run(wrong_req, note=context() + "(The quick shortcut I ran for this did "
                                               "the wrong thing; please do it properly.)\n"), "claude"
         fast_ok = CFG.get("instant_commands", True)
@@ -784,10 +805,17 @@ def main():
             done_directly.clear()
         if half_done:
             note += "(I already did this part, don't repeat it: " + " ".join(half_done) + " Do only the rest.)\n"
+        if not ACCOUNT.connected:
+            return no_claude(lang), "no claude"
         reply = router.run(text, note=note)
         if CFG.get("learn_shortcuts", True) and not half_done and memory.learn(text, router.last_steps, reply):
             print("(learned a shortcut for this request)")
         return reply, "claude"
+
+    def no_claude(lang):
+        """Say what's missing and open the panel where it can be fixed."""
+        threading.Timer(3.5, lambda: bar.call(bar.open_settings)).start()     # after you've read the reply
+        return CONNECT_FIRST.get(lang, CONNECT_FIRST["en"])
 
     def worker():
         while True:
@@ -824,6 +852,12 @@ def main():
                 bar.call(bar.set_state, "idle")
                 bar.call(bar.show_reply, reply)
                 say(reply)
+            except NotConnected:
+                if ACCOUNT.connected:
+                    print("(Claude isn't signed in any more)")
+                    ACCOUNT.lost()
+                bar.call(bar.set_state, "idle")
+                bar.call(bar.show_reply, no_claude(lang))
             except Exception as e:
                 print(f"error: {e!r}")
                 bar.call(bar.set_state, "idle")
@@ -862,6 +896,10 @@ def main():
               f"Ready. Hold {talk.upper()} or click the mic to speak.")
         bar.call(bar.set_state, "idle")
         winsound.Beep(523, 90); winsound.Beep(784, 120)  # "ready" chime
+        if not ACCOUNT.connected and not CFG.get("welcomed"):    # new here: show where to connect
+            CFG["welcomed"] = True
+            save_settings()
+            bar.call(bar.open_settings)
         threading.Thread(target=improve, args=(r,), daemon=True).start()
 
     def note_artist():
@@ -957,10 +995,11 @@ def main():
         except Exception:
             version = "?"
         return [
+            ACCOUNT.row(),
             {"type": "choice", "title": "Language", "hint": "Auto finds which one you speak",
              "options": [("Auto", "auto"), ("English", "en"), ("Español", "es"), ("Română", "ro"), ("Français", "fr")],
              "value": lang_value, "set": set_language},
-            {"type": "choice", "title": "Claude", "hint": "Smart thinks longer",
+            {"type": "choice", "title": "Thinking", "hint": "Smart takes longer, for harder things",
              "options": [("Fast", "fast"), ("Auto", "auto"), ("Smart", "smart")],
              "value": CFG.get("claude_mode", "auto"), "set": lambda v: set_cfg("claude_mode", v)},
             {"type": "choice", "title": "Send after a pause", "hint": "hands-free mode",
@@ -986,6 +1025,25 @@ def main():
     bar = Bar(on_submit=submit, on_mic=mic_clicked, on_cancel=on_cancel,
               on_quit=on_quit, on_correct=correct_last, settings=settings_rows)
     bar.set_state("working", "Starting up...")
+
+    def account_changed():
+        if bar.panel and bar.panel.open:
+            bar.call(bar.panel.render)
+
+    def account_on():
+        print("Claude is connected.")
+        router.connect()
+        if welcome["asked"]:                 # you just connected it (not at start-up)
+            bar.call(bar.show_reply, "Claude is connected. Ask me anything.")
+
+    def account_off():
+        print("Claude is disconnected.")
+        router.close()
+        welcome["asked"] = True
+
+    welcome = {"asked": not ACCOUNT.connected}
+    ACCOUNT.changed, ACCOUNT.on_connect, ACCOUNT.on_disconnect = account_changed, account_on, account_off
+    threading.Thread(target=ACCOUNT.check, daemon=True).start()
     def update_loop(manual=False):
         """Checks GitHub for a newer release; installs it when VoiceBar is idle."""
         import updater
@@ -996,6 +1054,7 @@ def main():
             time.sleep(60)
         while True:
             try:
+                updater.refresh_launcher(print)
                 rel = updater.check()
                 if rel is None and manual:
                     bar.call(bar.show_reply, f"VoiceBar {updater.app_info()['version']} is up to date.")

@@ -13,13 +13,21 @@ How it works: your mic → Whisper large-v3 on your PC (offline) → an instant 
 1. Download **VoiceBar.exe** from the [latest release](../../releases/latest) and run it.
    Windows SmartScreen may warn about an unknown app: click **More info → Run anyway**.
 2. Click **Install**. It gets the app, a small speech model and Claude Code at the same time, about 640 MB (870 MB if you don't have Claude Code yet). If the connection drops, it carries on where it stopped.
-3. Click **Connect Claude** and approve it in your browser. You need a Claude Pro or Max plan (or a Claude Console account).
 
-That's it: the bar appears at the top of your screen, and starts with Windows. The full speech model for your PC then downloads **while you already use VoiceBar** and takes over by itself; the settings panel shows how far it is. Nothing else on your PC is changed: VoiceBar has its own private Python in its folder.
+That's it, no account needed to install: the bar appears at the top of your screen, and starts with Windows. The full speech model for your PC then downloads **while you already use VoiceBar** and takes over by itself; the settings panel shows how far it is. Nothing else on your PC is changed: VoiceBar has its own private Python in its folder.
 
 Open VoiceBar from the Desktop any time to start, stop, repair or uninstall it. Repairing keeps your settings.
 
 **Requirements:** Windows 10 or 11, a microphone, and internet for setup. An NVIDIA graphics card (about 2 GB of free video memory) makes speech recognition much faster and more accurate, especially in Romanian, but isn't required.
+
+### Connect Claude
+
+Instant commands (opening apps, music, volume, windows...) work right away. For everything else VoiceBar asks Claude, on your own plan (Pro or Max, or a Claude Console account):
+
+- **Connect:** hover over the bar, click the cog, click **Connect Claude** and approve it in your browser. VoiceBar never sees your password.
+- **Sign out:** the same place, **Sign out**. One click, and the sign-in is removed from that PC. Handy on a shared or school computer.
+
+VoiceBar keeps its own sign-in (in `.voicebar` in your user folder), separate from Claude Code's. If Claude Code is already signed in on the PC, the panel offers to use that instead. Copies from before 1.3 already do, so there **Sign out** asks whether you mean only VoiceBar or Claude Code on the whole PC.
 
 ### Updates
 
@@ -27,7 +35,7 @@ VoiceBar updates itself. It checks GitHub for a new release a minute after it st
 
 ### Uninstall
 
-Open VoiceBar from the Desktop and click **Uninstall**. It removes the shortcuts and VoiceBar's folder, including your recordings. Claude Code and your sign-in are left alone.
+Open VoiceBar from the Desktop and click **Uninstall**. It removes the shortcuts and VoiceBar's folder, including your recordings. It also signs VoiceBar out of Claude. Claude Code, and its own sign-in if it has one, are left alone.
 
 ## Use
 
@@ -36,7 +44,7 @@ Open VoiceBar from the Desktop and click **Uninstall**. It removes the shortcuts
 - **Type:** click the bar, type, press **Enter**.
 - **Ctrl+Alt+C** stops the current task. **Ctrl+Alt+B** shows or hides the bar. **Ctrl+Alt+Q** quits.
 - **Tray icon** (by the clock): show/hide the bar, correct what it heard, stop, Open at login, open the folder or the log, check for updates, quit.
-- **Settings:** hover over the bar and a cog appears next to the mic; click it for the settings panel: language, Claude (Fast/Auto/Smart), hands-free pause, live transcript, instant commands, show VoiceBar in the tray, the taskbar or both, open at login, version and updates. Also in the right-click and tray menus.
+- **Settings:** hover over the bar and a cog appears next to the mic; click it for the settings panel: your Claude account, language, thinking (Fast/Auto/Smart), hands-free pause, live transcript, instant commands, show VoiceBar in the tray, the taskbar or both, open at login, version and updates. Also in the right-click and tray menus.
 - **Drag** the bar by its left icon. **Right-click** for the menu.
 
 ## How it gets fast

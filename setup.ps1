@@ -2,8 +2,8 @@
 # For a copy from git: double-click "Setup VoiceBar.bat". Everyone else uses VoiceBar.exe
 # (installer\Launcher.cs), which is quicker and needs no Python on the PC.
 # It installs what's missing (Python 3.14, the app's packages, GPU speech libraries if you
-# have an NVIDIA card, Claude Code), connects your Claude account, downloads the speech
-# model, creates the shortcuts and starts VoiceBar.
+# have an NVIDIA card, Claude Code), downloads the speech model, creates the shortcuts and
+# starts VoiceBar. You connect your Claude account in VoiceBar's settings panel.
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $here
@@ -59,8 +59,8 @@ try {
         Write-Host 'No NVIDIA graphics card: speech recognition will run on the CPU (a bit slower).'
     }
 
-    # 3. Claude Code + your Claude account ------------------------------------------------
-    Step 'Claude Code (connects VoiceBar to your Claude subscription)'
+    # 3. Claude Code (you connect your account later, in VoiceBar's settings) ------------------------------------------------
+    Step 'Claude Code'
     $claude = Join-Path $HOME '.local\bin\claude.exe'
     if (Have 'claude') { $claude = (Get-Command claude).Source }
     if (-not (Test-Path $claude)) {
@@ -70,16 +70,6 @@ try {
         if (Have 'claude') { $claude = (Get-Command claude).Source }
         if (-not (Test-Path $claude)) { throw 'Claude Code did not install. See https://code.claude.com/docs/en/setup and run setup again.' }
     }
-    $status = cmd /c "`"$claude`" auth status 2>nul"
-    if (($status -join '') -notmatch '"loggedIn":\s*true') {
-        Write-Host ''
-        Write-Host 'Sign in with your Claude account. A browser window opens; approve it there.' -ForegroundColor Yellow
-        Write-Host '(VoiceBar uses your Claude Pro or Max plan, or a Claude Console account.)' -ForegroundColor Yellow
-        & $claude auth login
-        $status = cmd /c "`"$claude`" auth status 2>nul"
-        if (($status -join '') -notmatch '"loggedIn":\s*true') { throw 'Not signed in to Claude. Run setup again to retry.' }
-    }
-    Write-Host 'Signed in to Claude.'
 
     # 4. A small speech model to start with; VoiceBar gets the best one while you use it --------
     Step 'Downloading a small speech model (about 480 MB)'
@@ -94,6 +84,7 @@ try {
     Start-Process (Join-Path $here '.venv\Scripts\pythonw.exe') -ArgumentList "`"$(Join-Path $here 'voicebar.py')`"" -WorkingDirectory $here
     Write-Host "`nAll done! Look for the bar at the top of your screen and the icon by the clock." -ForegroundColor Green
     Write-Host 'Click the mic (or tap Ctrl+Space), say what you want, and stop talking.'
+    Write-Host 'To connect Claude: hover over the bar, click the cog, then Connect Claude.'
     Write-Host 'VoiceBar updates itself when a new version is released.'
     exit 0
 }
