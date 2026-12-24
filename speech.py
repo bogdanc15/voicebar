@@ -238,6 +238,8 @@ class Recognizer:
     WORDS = 8.0        # weight of "the words make sense" against "sounds like this language"
     DOUBT = -0.4       # confidence below this: listen again with a longer window
     MIN_WINDOW = 1000  # shortest window to encode, in 10 ms frames
+    QUICK_WINDOW = 700 # the same for VoiceBar's own small model on the processor: a quarter faster...
+    QUICK_DOUBT = -0.15  # ...and below this confidence it listens again with the usual window
     PATIENCE = 0.7     # seconds the graphics card gets before the processor starts too
     SURE = -0.2        # the small model's confidence that is enough on its own (4% wrong words)
     SURE_KNOWN = -0.4  # ... when what it heard is a command VoiceBar knows by heart
@@ -307,6 +309,7 @@ class Recognizer:
         kind = next((k for k in ("int8_float16", "int8_float32", "float32") if k in can), "default") if device == "cuda" else "int8"
         model = WhisperModel(path, device=device, compute_type=kind,
                              cpu_threads=max(4, min(8, (os.cpu_count() or 8) // 2)))
+        model.quick = device == "cpu" and os.path.basename(str(path)) == "voicebar-small"
         trial = Recognizer.__new__(Recognizer)
         trial.languages, trial.lang = self.languages, self.lang
         trial._use(model)
@@ -477,8 +480,13 @@ class Recognizer:
         if n > 2800:                                     # nearly 30 s or longer: the usual way
             return self._careful(audio, None)
         window = min(3000, max(self.MIN_WINDOW, -(-(n + 200) // 100) * 100))
-        best, (text, conf, silence) = self._read(feats, window, build_prompt(user_vocabulary()[:12]),
-                                                     build_prompt(name_hints()) if self.names else None)
+        words, more = build_prompt(user_vocabulary()[:12]), build_prompt(name_hints()) if self.names else None
+        short = min(window, max(self.QUICK_WINDOW, -(-(n + 100) // 50) * 50)) if getattr(self.model, "quick", False) else window
+        best, (text, conf, silence) = self._read(feats, short, words, more)
+        if short < window and conf < self.QUICK_DOUBT:
+            again = self._read(feats, window, words, more)
+            if again[1][1] > conf:
+                best, (text, conf, silence) = again
         self.conf = conf
         if live:
             self.final = bool(text) and conf >= self.DOUBT
