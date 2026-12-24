@@ -81,9 +81,53 @@ def user_vocabulary():
             if l.strip() and not l.startswith("#")]
 
 
-def build_prompt(vocab):
-    """Your own words, as a spelling hint. The same for every language and kept short."""
-    return ", ".join(dict.fromkeys(vocab[:12])) + "." if vocab else None
+# Names people ask for that sound like something else ("the weekend", "scissor", "blocks fruits").
+COMMON = ["The Weeknd", "SZA", "Doja Cat", "Playboi Carti", "Travis Scott", "Kendrick Lamar", "Kanye West", "XXXTentacion",
+          "Juice WRLD", "21 Savage", "Metro Boomin", "Billie Eilish", "Bad Bunny", "Dua Lipa", "Tame Impala",
+          "Inna", "Smiley", "Stromae", "Blox Fruits", "MrBeast", "Roblox", "Fortnite", "Valorant", "Counter-Strike 2",
+          "Euro Truck Simulator 2", "Elden Ring", "Baldur's Gate 3", "CapCut", "Discord", "Opera GX", "Notepad", "WhatsApp"]
+ARTISTS_FILE = HISTORY / "artists.json"     # who you listened to lately, only on this PC
+HINTS = {"at": 0.0, "names": []}
+
+
+def remember_artist(playing):
+    """`playing` is Spotify's "Artist - Song"; keeps the last 12 artists."""
+    artist = (playing or "").split(" - ")[0].split(",")[0].strip()
+    if " - " not in (playing or "") or not 1 < len(artist) <= 30:
+        return
+    try:
+        old = json.loads(ARTISTS_FILE.read_text(encoding="utf-8")) if ARTISTS_FILE.exists() else []
+        if old[:1] != [artist]:
+            HISTORY.mkdir(exist_ok=True)
+            ARTISTS_FILE.write_text(json.dumps([artist] + [a for a in old if a != artist][:11], ensure_ascii=False), encoding="utf-8")
+            HINTS["at"] = 0.0
+    except (OSError, ValueError):
+        pass
+
+
+def name_hints(limit=40):
+    """Your own words, artists you play, games you have, then popular names."""
+    if time.time() - HINTS["at"] > 600:
+        names = user_vocabulary()[:14]
+        try:
+            names += json.loads(ARTISTS_FILE.read_text(encoding="utf-8")) if ARTISTS_FILE.exists() else []
+        except (OSError, ValueError):
+            pass
+        try:
+            from intents import steam_games
+            names += [re.sub(r"[™®©]", "", g).strip() for g in steam_games() if len(g) <= 30][:10]
+        except Exception:
+            pass
+        out = {}
+        for n in names + COMMON:
+            out.setdefault(n.lower(), n)
+        HINTS.update(at=time.time(), names=list(out.values())[:limit])
+    return HINTS["names"]
+
+
+def build_prompt(names):
+    """Names as a spelling hint."""
+    return ", ".join(names) + "." if names else None
 
 
 # What Whisper invents when it hears only noise (it learned them from video subtitles).
@@ -118,7 +162,10 @@ FIXES = {
     "fr": [(r"^(\W*)(?:mais|met|m'est|nait|mes)(?= (?:la|le|l'|de la|du|les|une?|en pause|pause|plus fort|moins fort)\b)", r"\1Mets"),
            (r"\bmontre(?= (?:un peu )?le (?:volume|son)\b)", "monte"), (r"\bcouples? sont\b", "coupe le son"),
            (r"\bdiscords\b", "Discord"), (r"\bbloc notes?\b", "Bloc-notes")],
-    "en": [(r"\b(?:4|four) nights?\b(?= montage| video| clip|$)", "Fortnite"), (r"\bcupcut\b", "CapCut")],
+    "en": [(r"^(\W*(?:(?:yo|hey|ok|okay|please|can you|could you)\W+)*)(?:right|rite)(?= .+ (?:in|on) (?:notepad|word|discord|docs|google docs)\b)", r"\1write"),
+           (r"^(\W*(?:(?:yo|hey|ok|okay|please|can you|could you)\W+)*)right(?= (?:a|an|the) (?:message|note|text|e-?mail|letter|list)\b)", r"\1write"),
+           (r"^(\W*)(?:cue|que) (?=up\b)", r"\1Queue "),
+           (r"\b(?:4|four) nights?\b(?= montage| video| clip|$)", "Fortnite"), (r"\bcupcut\b", "CapCut")],
 }
 
 
@@ -191,6 +238,7 @@ class Recognizer:
     SURE = -0.2        # the small model's confidence that is enough on its own (4% wrong words)
     SURE_KNOWN = -0.4  # ... when what it heard is a command VoiceBar knows by heart
     AT_MOST = 4.0      # after this many seconds the processor's answer has to do
+    names = False      # hint the names in name_hints()? Too slow on the processor
     helper = None      # the small model on the processor (a Recognizer of its own)
     known = staticmethod(lambda text, lang: False)
 
@@ -289,6 +337,7 @@ class Recognizer:
     def _use(self, model):
         from faster_whisper.vad import VadOptions
         self.model, self.tok = model, {}
+        self.names = model.model.device == "cuda"
         self.vad = VadOptions(min_silence_duration_ms=700, speech_pad_ms=300)
 
     @staticmethod
@@ -332,8 +381,9 @@ class Recognizer:
             out[l] = (text, conf, r.no_speech_prob)
         return out
 
-    def _read(self, feats, window, hint=None):
-        """(language, (text, confidence, silence)): encode once, then pick the language."""
+    def _read(self, feats, window, hint=None, names=None):
+        """(language, (text, confidence, silence)): encode once, then pick the language.
+        `names`: a longer hint for English only; it made short Romanian commands worse."""
         from faster_whisper.audio import pad_or_trim
         enc = self.model.encode(pad_or_trim(feats, window))
         if len(self.languages) == 1:
@@ -344,8 +394,12 @@ class Recognizer:
         total = sum(p.values())
         # Always all languages: it costs ~15% more than one, and even a "99% sure" detection
         # was wrong on some short Romanian commands.
-        heard = self._decode(enc, self.languages, hint)
+        heard = self._decode(enc, self.languages, names if names and self.languages == ["en"] else hint)
         best = max(heard, key=lambda l: math.log(p[l] / total) + self.WORDS * heard[l][1])
+        if names and best == "en" and len(self.languages) > 1:
+            again = self._decode(enc, ["en"], names)["en"]
+            if again[0] and again[1] > heard["en"][1] - 0.3:
+                return best, again
         return best, heard[best]
 
     def _hear(self, audio, live=False):
@@ -362,7 +416,8 @@ class Recognizer:
         if n > 2800:                                     # nearly 30 s or longer: the usual way
             return self._careful(audio, None)
         window = min(3000, max(self.MIN_WINDOW, -(-(n + 200) // 100) * 100))
-        best, (text, conf, silence) = self._read(feats, window, build_prompt(user_vocabulary()))
+        best, (text, conf, silence) = self._read(feats, window, build_prompt(user_vocabulary()[:12]),
+                                                     build_prompt(name_hints()) if self.names else None)
         self.conf = conf
         if live:
             self.final = bool(text) and conf >= self.DOUBT

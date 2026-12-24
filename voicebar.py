@@ -682,6 +682,7 @@ def main():
         rec.start()
         if model.get("r"):
             model["r"].wake()
+        threading.Thread(target=note_artist, daemon=True).start()
         bar.call(bar.set_state, "listening",
                  "Listening... (stop talking to send)" if auto else "Listening...")
         if CFG.get("early_transcription", True):
@@ -862,6 +863,15 @@ def main():
         bar.call(bar.set_state, "idle")
         winsound.Beep(523, 90); winsound.Beep(784, 120)  # "ready" chime
         threading.Thread(target=improve, args=(r,), daemon=True).start()
+
+    def note_artist():
+        """Who's playing now helps to hear that name next time."""
+        try:
+            import desktop
+            from speech import remember_artist
+            remember_artist(desktop.now_playing())
+        except Exception:
+            pass
 
     def improve(r):
         """In the background: your talking rhythm, the best model for this PC, then the small one
