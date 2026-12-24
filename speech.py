@@ -277,9 +277,21 @@ class Recognizer:
                         print(f"GPU speech failed ({e}); using the processor instead.")
                         gpu = False
                         break
-        self.better = (best, "cuda") if gpu else None if self.cfg.get("cpu_turbo") is False else (turbo, "cpu")
-        name = turbo if self.cfg.get("cpu_turbo") and packs.local(turbo) else small
-        self._use(self._open(packs.ensure(name), "cpu"))
+        # "Too slow for turbo" was measured once, perhaps at a busy moment: try again after two weeks.
+        slow = self.cfg.get("cpu_turbo") is False and time.time() - self.cfg.get("cpu_turbo_checked", 9e9) < 14 * 86400
+        self.better = (best, "cuda") if gpu else None if slow else (turbo, "cpu")
+        first = turbo if self.cfg.get("cpu_turbo") and packs.local(turbo) else small
+        names = list(dict.fromkeys((first, small, "voicebar-small", "small")))
+        for name in names:
+            try:
+                self._use(self._open(packs.ensure(name), "cpu"))
+                break
+            except Exception as e:               # a damaged file, no memory for turbo, offline...
+                print(f"Speech model '{name}' doesn't work here: {e}")
+                if not isinstance(e, MemoryError):
+                    packs.distrust(name)
+                if name == names[-1]:
+                    raise
         print(f"Speech model '{name}' is on the processor.")
         if name == turbo and not gpu:
             self.better = None
@@ -291,15 +303,20 @@ class Recognizer:
         from faster_whisper import WhisperModel
         if device == "cuda":
             _add_cuda_dlls()
-        model = WhisperModel(path, device=device, compute_type="int8_float16" if device == "cuda" else "int8",
+        can = ctranslate2.get_supported_compute_types(device)        # older cards can't do half precision
+        kind = next((k for k in ("int8_float16", "int8_float32", "float32") if k in can), "default") if device == "cuda" else "int8"
+        model = WhisperModel(path, device=device, compute_type=kind,
                              cpu_threads=max(4, min(8, (os.cpu_count() or 8) // 2)))
         trial = Recognizer.__new__(Recognizer)
         trial.languages, trial.lang = self.languages, self.lang
         trial._use(model)
         trial._read(np.zeros((model.model.n_mels, 100), np.float32), self.MIN_WINDOW)
-        t = time.time()                  # the slow part, for upgrade() to judge this PC by
-        model.model.encode(ctranslate2.StorageView.from_array(np.zeros((1, model.model.n_mels, self.MIN_WINDOW), np.float32)))
-        self.trial_seconds = time.time() - t
+        blank, times = np.zeros((1, model.model.n_mels, self.MIN_WINDOW), np.float32), []
+        for _ in range(3 if device == "cpu" else 1):     # the slow part, for upgrade() to judge this PC by
+            t = time.time()
+            model.model.encode(ctranslate2.StorageView.from_array(blank))
+            times.append(time.time() - t)
+        self.trial_seconds = min(times)
         return model
 
     def upgrade(self, progress=None):
@@ -327,20 +344,45 @@ class Recognizer:
         path = packs.ensure("voicebar-small")
         if not packs.local("voicebar-small"):
             return False
-        if self.device == "cpu" and not self.cfg.get("cpu_turbo"):
+        who = self if self.device == "cpu" and not self.cfg.get("cpu_turbo") else self.helper
+        if who:
             model = self._open(path, "cpu")
-            with self.lock:
-                self._use(model)
+            with who.lock:
+                who._use(model)
         return True
+
+    def speaks(self, languages):
+        """Can the loaded models hear these languages? English-only ones hear just English."""
+        return languages == ["en"] or all(x.model.model.is_multilingual for x in (self, self.helper) if x)
+
+    def set_languages(self, languages):
+        """Slow if an English-only model has to be replaced: call it from a thread then."""
+        import packs
+        if not self.speaks(languages):
+            path = packs.ensure(packs.small(self.cfg, languages))
+            for x in (self, self.helper):
+                if x and not x.model.model.is_multilingual:
+                    model = self._open(path, x.device)
+                    with x.lock:
+                        x._use(model)
+        self.languages = list(languages)
+        if self.lang not in languages:
+            self.lang = languages[0]
 
     def add_helper(self):
         """Load the small model on the processor next to the main one. False if there's no point."""
         import packs
         small = packs.small(self.cfg, self.languages)
-        if self.cfg.get("cpu_helper", True) is False or (os.cpu_count() or 1) < 4 or _free_memory() < 3e9:
-            return False
-        if self.device == "cpu" and not self.cfg.get("cpu_turbo"):
+        if self.helper or self.device == "cpu" and not self.cfg.get("cpu_turbo"):
             return False                             # the small one is the main one already
+        if self.cfg.get("cpu_helper", True) is False:
+            return False
+        if (os.cpu_count() or 1) < 4 or _free_memory() < (3e9 if self.device == "cuda" else 1.2e9):
+            if self.device == "cpu":                 # no room for both, and turbo alone is slow
+                model = self._open(packs.ensure(small), "cpu")
+                with self.lock:
+                    self._use(model)
+            return False
         h = Recognizer.__new__(Recognizer)
         h.cfg, h.languages, h.lang, h.device = self.cfg, self.languages, self.lang, "cpu"
         import threading
@@ -466,7 +508,7 @@ class Recognizer:
     def raw(self, audio, live=False):
         """(transcript, language) with no corrections and nothing saved. Thread-safe."""
         audio = self._clean_audio(audio)
-        if self.helper is None:
+        if self.helper is None or len(audio) > 28 * RATE:        # long: once, by the best model
             with self.lock:
                 return self._hear(audio, live)
         return self._race(audio, live) if self.device == "cuda" else self._small_first(audio, live)
@@ -556,6 +598,14 @@ class Recognizer:
     @staticmethod
     def is_silent(audio, threshold=0.012):
         return len(audio) == 0 or float(np.sqrt(np.mean(np.square(audio)))) < threshold
+
+    @classmethod
+    def nothing_new(cls, audio, voice=0.015):
+        """Was nothing said here? A short word after a pause hardly changes the average loudness,
+        so this looks for 0.15 s of voice; a click of the mouse or a key is shorter."""
+        k = RATE // 20
+        parts = audio[:len(audio) // k * k].reshape(-1, k)
+        return cls.is_silent(audio) and int((np.sqrt(np.mean(np.square(parts), axis=1)) > voice).sum()) < 3
 
     def _save(self, audio, text):
         try:

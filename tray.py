@@ -12,14 +12,8 @@ STARTUP_LINK = Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Me
 
 def make_shortcut(path):
     """A shortcut that starts VoiceBar hidden, with its icon."""
-    import win32com.client
-    lnk = win32com.client.Dispatch("WScript.Shell").CreateShortcut(str(path))
-    lnk.TargetPath = str(HERE / ".venv" / "Scripts" / "pythonw.exe")
-    lnk.Arguments = f'"{HERE / "voicebar.py"}"'
-    lnk.WorkingDirectory = str(HERE)
-    lnk.IconLocation = f"{HERE / 'icon.ico'},0"
-    lnk.Description = "VoiceBar: hold Ctrl+Space or click the mic and speak"
-    lnk.Save()
+    import shortcuts
+    shortcuts.make(path)
 
 
 class Tray:

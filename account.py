@@ -22,12 +22,18 @@ OWN = Path.home() / ".voicebar" / "claude"
 NO_WINDOW = 0x08000000
 LOST = re.compile(r"not logged in|run /login|oauth token (?:has )?(?:expired|been revoked)|"
                   r"invalid (?:api key|authentication credentials)|authentication_error|failed to authenticate", re.I)
+BLOCKED = re.compile(r"\b403\b|forbidden", re.I)     # a school or office network in the way, not a lost sign-in
 CONNECT_FIRST = {
     "en": "I need Claude for that. Connect it in the settings: the cog on the bar.",
     "ro": "Pentru asta am nevoie de Claude. Conectează-l din setări: rotița de pe bară.",
     "es": "Para eso necesito a Claude. Conéctalo en los ajustes: el engranaje de la barra.",
     "fr": "Pour ça, j'ai besoin de Claude. Connecte-le dans les réglages : la roue sur la barre.",
 }
+
+
+def signed_out(text):
+    """Does this answer from Claude Code mean that nobody is signed in?"""
+    return bool(LOST.search(text)) and not BLOCKED.search(text)
 
 
 def find_claude():
@@ -48,6 +54,8 @@ class Account:
         self.choosing = False                # asking "whole PC or only VoiceBar?"
         self.login = None
         self.lock = threading.Lock()
+        self.turn = 0                        # goes up with every click, so older work can't overrule it
+        self.removing = None                 # the thread that is signing out
         mode = cfg.get("claude_account")
         if mode not in ("own", "shared", "off"):
             # No answer yet: a copy that already worked with Claude (it wrote mcp.json) carries on.
@@ -63,7 +71,7 @@ class Account:
     def env(self, mode=None):
         """The environment to run Claude Code in for this account."""
         env = dict(os.environ)
-        if (mode or self.mode) == "own":
+        if (mode or self.mode) != "shared":  # also when "off": never Claude Code's sign-in by accident
             env["CLAUDE_CONFIG_DIR"] = str(OWN)
         return env
 
@@ -88,7 +96,10 @@ class Account:
             self.mode = mode
             if self.cfg.get("claude_account") != mode:
                 self.cfg["claude_account"] = mode
-                self.save()
+                try:
+                    self.save()
+                except (OSError, ValueError) as e:      # disk full, file held by a sync tool...
+                    print(f"(couldn't save the account setting: {e})")
         if self.connected and not was:
             self.on_connect()
         elif was and not self.connected:
@@ -101,12 +112,17 @@ class Account:
 
     def check(self):
         """Ask Claude Code who is signed in. Slow (0.5 s), so call it from a thread."""
+        turn, mode = self.turn, self.mode
+        if mode == "off" and self.state == "off" and self._left_behind():
+            self._start_removing("own")      # signing out was cut short last time
         try:
-            if self.mode != "off" and self.state in ("on", "off"):
-                d = self._status(self.mode)
+            if mode != "off" and self.state in ("on", "off"):
+                d = self._status(mode)
+                if turn != self.turn:        # you clicked something meanwhile
+                    return
                 if d:
                     self._took(d)
-                    self._set("on", self.mode)
+                    self._set("on", mode)
                 elif d is not None and self.connected:
                     self._set("off", error="You were signed out")
             if self.mode != "shared":
@@ -127,7 +143,12 @@ class Account:
     def _connect(self, visible):
         with self.lock:
             old, self.login = self.login, None
+            self.turn += 1
+            turn = self.turn
         self._stop(old)
+        if self.removing:                    # or it would take the new sign-in away again
+            self._set("checking")
+            self.removing.join(70)
         try:
             exe = find_claude()
             if not exe:
@@ -139,6 +160,8 @@ class Account:
                 if not exe:
                     return self._set("off", error="Couldn't get Claude Code. Are you online?")
             OWN.mkdir(parents=True, exist_ok=True)
+            if turn != self.turn:
+                return
             mine = subprocess.Popen([exe, "auth", "login"], env=self.env("own"),
                                     creationflags=subprocess.CREATE_NEW_CONSOLE if visible else NO_WINDOW)
             with self.lock:
@@ -153,6 +176,8 @@ class Account:
                     return
                 self.login = None
             d = self._status("own")
+            if turn != self.turn:                # cancelled in the last moment
+                return
             if d:
                 self._took(d)
                 self._set("on", "own")
@@ -164,12 +189,17 @@ class Account:
 
     def use_shared(self):
         """Use the sign-in Claude Code already has on this PC."""
+        self.turn += 1
+        turn = self.turn
+
         def work():
             self._set("checking")
             try:
                 d = self._status("shared")
             except (OSError, subprocess.SubprocessError):
                 d = None
+            if turn != self.turn:
+                return
             if d:
                 self._took(d)
                 self._set("on", "shared")
@@ -180,8 +210,25 @@ class Account:
     def cancel(self):
         with self.lock:
             old, self.login = self.login, None
+            self.turn += 1
         self._stop(old)
         self._set("off")
+        if self.mode != "own" and self._left_behind():       # approved just before you cancelled
+            self._start_removing("own")
+
+    def close(self):
+        """VoiceBar is closing: no sign-in may arrive after this, and signing out gets finished."""
+        with self.lock:
+            old, self.login = self.login, None
+            self.turn += 1
+        try:
+            self._stop(old)
+            if self.removing:
+                self.removing.join(5)
+            if self.mode != "own":
+                (OWN / ".credentials.json").unlink(missing_ok=True)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"(closing the account: {e})")
 
     @staticmethod
     def _stop(proc):
@@ -195,16 +242,27 @@ class Account:
             self.choosing = True
             return self.changed()
         mode = self.mode
-        self._set("off", "off")              # stop using it now; removing it takes a moment
+        self.turn += 1
         self.email = self.plan = ""
-        if mode == "own" or whole_pc:
-            threading.Thread(target=self._remove, args=(mode,), daemon=True).start()
+        try:
+            self._set("off", "off")          # stop using it now; removing it takes a moment
+        finally:
+            if mode == "own" or whole_pc:
+                self._start_removing(mode)
+
+    @staticmethod
+    def _left_behind():
+        return (OWN / ".credentials.json").exists()
+
+    def _start_removing(self, mode):
+        self.removing = threading.Thread(target=self._remove, args=(mode, self.turn), daemon=True)
+        self.removing.start()
 
     def keep(self):
         self.choosing = False
         self.changed()
 
-    def _remove(self, mode):
+    def _remove(self, mode, turn):
         """Sign out for real, then make sure of it."""
         try:
             subprocess.run([find_claude(), "auth", "logout"], env=self.env(mode), capture_output=True, timeout=60,
@@ -214,8 +272,13 @@ class Account:
             print(f"(signing out: {e})")
             left = None
         if mode == "own":
-            (OWN / ".credentials.json").unlink(missing_ok=True)
-        elif left is None or left:
+            try:
+                (OWN / ".credentials.json").unlink(missing_ok=True)
+            except OSError as e:
+                print(f"(couldn't remove the sign-in: {e})")
+                if turn == self.turn:
+                    self._set("off", error="Couldn't remove it yet. Restart VoiceBar")
+        elif (left is None or left) and turn == self.turn:
             self._set("off", error="Claude Code may still be signed in on this PC")
         if mode == "shared" and left == {}:
             self.shared_email = ""
@@ -243,6 +306,8 @@ class Account:
         else:
             r.update(title="Claude isn't connected", sub=self.error or "Uses your own Claude plan", sub_bad=bool(self.error),
                      buttons=[("Connect Claude", self.connect, "main")])
-            if self.shared_email:
+            if self.mode == "own":           # the sign-in ran out, but it's still on this PC
+                r["link"] = ("Sign out", self.sign_out)
+            elif self.shared_email:
                 r["link"] = ("Use Claude Code's sign-in on this PC", self.use_shared)
         return r

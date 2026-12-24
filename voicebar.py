@@ -19,7 +19,7 @@ import keyboard
 import numpy as np
 import sounddevice as sd
 
-from account import CONNECT_FIRST, LOST, Account, find_claude
+from account import CONNECT_FIRST, Account, find_claude, signed_out
 
 HERE = Path(__file__).resolve().parent
 CFG = json.loads((HERE / "config.json").read_text(encoding="utf-8-sig"))
@@ -59,7 +59,7 @@ os.environ["ENABLE_TOOL_SEARCH"] = "false"
 
 
 SETTINGS_KEYS = ("languages", "claude_mode", "auto_send_after_silence", "live_transcript",
-                 "instant_commands", "learn_shortcuts", "show_in", "cpu_turbo", "claude_account", "welcomed")
+                 "instant_commands", "learn_shortcuts", "show_in", "cpu_turbo", "cpu_turbo_checked", "claude_account", "welcomed")
 
 
 def save_settings():
@@ -166,9 +166,20 @@ class Recorder:
 
     def start(self):
         self.chunks = []
-        self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32",
-                                     callback=lambda i, f, t, s: self.chunks.append(i.copy()))
-        self.stream.start()
+        stream = sd.InputStream(samplerate=RATE, channels=1, dtype="float32",
+                                callback=lambda i, f, t, s, to=self.chunks: to.append(i.copy()))
+        try:
+            stream.start()
+        except Exception:
+            stream.close()
+            raise
+        self.stream = stream
+
+    def start_again(self):
+        """After a failed start: look for microphones once more (one may have been plugged in)."""
+        sd._terminate()
+        sd._initialize()
+        self.start()
 
     def tail(self, seconds):
         """The last `seconds` of audio recorded so far."""
@@ -352,7 +363,7 @@ class Claude:
                             self.last_steps.append(step)
                 if ev.get("type") == "result":
                     self.last_used = time.time()
-                    if ev.get("is_error") and LOST.search(ev.get("result") or ""):
+                    if ev.get("is_error") and signed_out(ev.get("result") or ""):
                         raise NotConnected
                     return (ev.get("result") or "Done.").strip()
         except OSError:
@@ -596,6 +607,7 @@ def main():
     def on_quit():
         print("Quitting.")
         router.close()
+        ACCOUNT.close()
         os._exit(0)
 
     def submit(text):
@@ -615,7 +627,8 @@ def main():
           time it sends, that transcript is used straight away."""
         live = CFG.get("live_transcript", True)
         last_n, shown_lang, next_live = 0, None, 0.0
-        while rec.active:
+        mine = rec.chunks                           # this recording; a slow read may outlive it
+        while rec.active and rec.chunks is mine:
             time.sleep(0.04)
             r = model.get("r")
             audio = rec.snapshot()
@@ -623,7 +636,7 @@ def main():
                 continue
             paused = r.is_silent(audio[-int(RATE * 0.15):])
             if paused:
-                if r.is_silent(audio) or (last_n and r.is_silent(audio[last_n:])):
+                if r.nothing_new(audio) or (last_n and r.nothing_new(audio[last_n:])):
                     continue                    # already heard everything up to this pause
             elif not (live and r.device == "cuda") or len(audio) < RATE * 1.2 or time.time() < next_live:
                 continue
@@ -636,10 +649,13 @@ def main():
                 usable = r.final
                 running["raw"] = (text, lang)
             except Exception:
-                spec.clear()
+                if rec.chunks is mine:
+                    spec.clear()
                 continue
             finally:
                 running["done"].set()
+            if rec.chunks is not mine:              # the next command has begun: this is old news
+                return
             took = time.time() - t0
             next_live = time.time() + max(0.25, took)   # leave the GPU free half the time
             if usable:
@@ -661,14 +677,14 @@ def main():
         by_heart = CFG.get("instant_commands", True)
         checked = None, None
         from speech import fix_common
-        t0 = time.time()
-        while rec.active and listen["auto"]:
+        t0, mine = time.time(), rec.chunks
+        while rec.active and listen["auto"] and rec.chunks is mine:
             time.sleep(0.05)
             raw = spec.get("raw")
             det.pause = usual              # until what you said is known
             if raw and raw[0] and det.started:
                 r, audio = model.get("r"), rec.snapshot()
-                if r and spec.get("raw") is raw and r.is_silent(audio[spec["n"]:]):
+                if r and spec.get("raw") is raw and r.nothing_new(audio[spec["n"]:]):
                     det.pause = pause_for(raw[0], raw[1], usual)
             result = det.update(rec.snapshot(), time.time() - t0)
             if result is None and det.started and by_heart:
@@ -682,7 +698,7 @@ def main():
                     audio = rec.snapshot()
                     r = model.get("r")
                     if (quiet >= {"now": 0.35, "app": 0.5}.get(checked[1], 99) and r
-                            and spec.get("raw") is raw and r.is_silent(audio[spec["n"]:])):
+                            and spec.get("raw") is raw and r.nothing_new(audio[spec["n"]:])):
                         result = "send"
             if result == "send":
                 end_listen()
@@ -698,7 +714,15 @@ def main():
         winsound.Beep(880, 80)
         spec.clear()
         listen["auto"] = auto
-        rec.start()
+        try:
+            try:
+                rec.start()
+            except Exception:
+                rec.start_again()
+        except Exception as e:
+            print(f"(microphone: {e})")
+            bar.call(bar.show_reply, "I can't use the microphone. Is one plugged in and allowed in Windows' privacy settings?")
+            return False
         if model.get("r"):
             model["r"].wake()
         threading.Thread(target=note_artist, daemon=True).start()
@@ -724,9 +748,9 @@ def main():
         busy.set()
         early = None
         r = model.get("r")
-        if r and spec.get("raw") is not None and r.is_silent(audio[spec["n"]:]):
+        if r and spec.get("raw") is not None and r.nothing_new(audio[spec["n"]:]):
             early = spec["raw"]  # nothing new was said after the early transcript
-        elif r and spec.get("running") and r.is_silent(audio[spec["running"]["n"]:]):
+        elif r and spec.get("running") and r.nothing_new(audio[spec["running"]["n"]:]):
             early = spec["running"]  # it's being transcribed right now: don't start over
         jobs.put(("audio", audio, early))
 
@@ -748,6 +772,8 @@ def main():
                     time.sleep(0.02)
                 continue
             if not begin_listen():
+                while keyboard.is_pressed(talk):     # holding the key repeats it
+                    time.sleep(0.02)
                 continue
             t0 = time.time()
             while keyboard.is_pressed(talk):
@@ -826,8 +852,11 @@ def main():
                 lang = r.lang if r else (CFG.get("languages") or ["en"])[0]
                 if kind == "audio":
                     bar.call(bar.set_state, "working", "Transcribing...")
-                    while "r" not in model:
+                    while "r" not in model and not model.get("failed"):
                         time.sleep(0.1)
+                    if "r" not in model:
+                        bar.call(bar.set_state, "idle", "The speech model isn't ready yet")
+                        continue
                     t0 = time.time()
                     if isinstance(early, dict):
                         early["done"].wait(20)
@@ -890,7 +919,16 @@ def main():
 
     def load_model():
         from speech import Recognizer
-        model["r"] = r = Recognizer(CFG)
+        while True:
+            try:
+                r = Recognizer(CFG)
+                break
+            except Exception as e:           # offline on the first start, a damaged file...
+                print(f"No speech model yet: {e}")
+                model["failed"] = True
+                bar.call(bar.show_reply, "I can't hear you yet: the speech model didn't load. Trying again in a minute.")
+                time.sleep(60)
+        model["r"] = r
         print(f"Speech model ready on the {r.device.upper()}.")
         print(time.strftime("\n[%Y-%m-%d %H:%M] ") +
               f"Ready. Hold {talk.upper()} or click the mic to speak.")
@@ -916,6 +954,16 @@ def main():
         that helps it."""
         from speech import HISTORY
         FLUENT["yes"] = talks_fluently(HISTORY)
+        r.known = lambda text, lang: quick.kind(fix_common(text, lang), lang) is not None
+
+        def helper():
+            try:
+                if r.add_helper():
+                    print("The processor helps with hearing when the graphics card is busy." if r.device == "cuda"
+                          else "The small speech model goes first, the bigger one when it isn't sure.")
+            except Exception as e:
+                print(f"(no hearing help from the processor: {e})")
+        helper()                             # before any download: with what's here already
         try:
             if r.newer_small():
                 print("Got VoiceBar's own small speech model.")
@@ -923,13 +971,7 @@ def main():
             print(f"(the new small speech model isn't here yet: {e})")
         if r.better:
             upgrade_model(r)
-        try:
-            r.known = lambda text, lang: quick.kind(fix_common(text, lang), lang) is not None
-            if r.add_helper():
-                print("The processor helps with hearing when the graphics card is busy." if r.device == "cuda"
-                      else "The small speech model goes first, the bigger one when it isn't sure.")
-        except Exception as e:
-            print(f"(no hearing help from the processor: {e})")
+            helper()
 
     def upgrade_model(r):
         name, device = r.better
@@ -949,7 +991,7 @@ def main():
                     return
                 time.sleep(wait)
         if device == "cpu":
-            CFG["cpu_turbo"] = bool(got)
+            CFG["cpu_turbo"], CFG["cpu_turbo_checked"] = bool(got), int(time.time())
             save_settings()
         speech_state["text"] = ""
         print(f"Now using speech model '{got}' on the {r.device.upper()}." if got else
@@ -969,9 +1011,10 @@ def main():
         set_cfg("languages", langs)
         r = model.get("r")
         if r:
-            r.languages = list(langs)
-            if r.lang not in langs:
-                r.lang = langs[0]
+            if r.speaks(langs):
+                r.set_languages(langs)
+            else:
+                threading.Thread(target=r.set_languages, args=(langs,), daemon=True).start()
 
     def set_instant(on):
         CFG["learn_shortcuts"] = on
@@ -1049,6 +1092,8 @@ def main():
     welcome = {"asked": not ACCOUNT.connected}
     ACCOUNT.changed, ACCOUNT.on_connect, ACCOUNT.on_disconnect = account_changed, account_on, account_off
     threading.Thread(target=ACCOUNT.check, daemon=True).start()
+    updating = threading.Lock()
+
     def update_loop(manual=False):
         """Checks GitHub for a newer release; installs it when VoiceBar is idle."""
         import updater
@@ -1058,29 +1103,51 @@ def main():
         if not manual:
             time.sleep(60)
         while True:
+            if not updating.acquire(blocking=False):       # the other one is at it already
+                if manual:
+                    return
+                time.sleep(600)
+                continue
+            holding = False                                # did this set `busy`?
             try:
-                updater.refresh_launcher(print)
+                try:
+                    updater.refresh_launcher(print)
+                except Exception as e:                     # never a reason to skip the update itself
+                    print(f"(VoiceBar.exe stays as it is for now: {e})")
                 rel = updater.check()
                 if rel is None and manual:
                     bar.call(bar.show_reply, f"VoiceBar {updater.app_info()['version']} is up to date.")
                 if rel:
-                    while busy.is_set() or rec.active:    # never interrupt a command
-                        time.sleep(15)
+                    while True:                            # never interrupt a command...
+                        if not busy.is_set() and not rec.active:
+                            busy.set()                     # ...and none may start now
+                            if not rec.active:
+                                holding = True
+                                break
+                            busy.clear()
+                        time.sleep(5)
                     tag = rel["tag_name"]
                     print(f"Updating to {tag}...")
                     bar.call(bar.set_state, "working", f"Updating to {tag}...")
                     version = updater.apply(rel, log=print)
-                    print(f"Updated to {version}. Restarting.")
+                    print(f"Updated to {version}. Restarting." if version else "Restarting to finish the update.")
                     router.close()
+                    ACCOUNT.close()
                     try:
                         tray.stop()
                     except Exception:
                         pass
-                    updater.restart()
+                    updater.restart(rel.get("folder"))
             except Exception as e:  # offline, GitHub rate limit, ...: try again later
                 print(f"Update check failed: {e}")
+                if holding:
+                    bar.call(bar.set_state, "idle")
                 if manual:
-                    bar.call(bar.show_reply, "Couldn't check for updates (are you online?).")
+                    bar.call(bar.show_reply, "Couldn't update just now (are you online?).")
+            finally:
+                if holding:                                # it didn't work: back to normal
+                    busy.clear()
+                updating.release()
             if manual:
                 return
             time.sleep(float(CFG.get("update_check_hours", 4)) * 3600)

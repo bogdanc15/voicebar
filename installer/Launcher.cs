@@ -98,10 +98,12 @@ class Installer
         Directory.CreateDirectory(tmp);
         App.Note = Text.Get("packages");
         Task uv = Task.Run(() => { try {
-            if (File.Exists(In("uv.exe"))) return;
+            if (File.Exists(In("uv.exe")) && Works(In("uv.exe"))) return;
             string z = Path.Combine(tmp, "uv.zip");
             Download("https://github.com/astral-sh/uv/releases/download/" + UvVersion + "/uv-x86_64-pc-windows-msvc.zip", z, 15809813, UvHash, have => App.Share = 0.12 * have / 15809813);
-            using (var zip = ZipFile.OpenRead(z)) zip.Entries.First(e => e.Name == "uv.exe").ExtractToFile(In("uv.exe"), true);
+            using (var zip = ZipFile.OpenRead(z)) zip.Entries.First(e => e.Name == "uv.exe").ExtractToFile(In("uv.exe.new"), true);
+            if (File.Exists(In("uv.exe"))) File.Delete(In("uv.exe"));      // damaged: cut short last time
+            File.Move(In("uv.exe.new"), In("uv.exe"));
         } finally { helper.Set(); } });
         string src = LocalSource;
         if (src == null)
@@ -109,7 +111,7 @@ class Installer
             string url;
             try { url = Regex.Match(Web().DownloadString("https://api.github.com/repos/" + Repo + "/releases/latest"), "\"zipball_url\"\\s*:\\s*\"([^\"]+)\"").Groups[1].Value; }
             catch (WebException) { url = ""; }
-            if (url == "") url = "https://github.com/" + Repo + "/archive/refs/heads/main.zip";
+            if (url == "") url = "https://github.com/" + Repo + "/archive/refs/tags/v__VERSION__.zip";
             string z = Path.Combine(tmp, "app.zip"), un = Path.Combine(tmp, "app");
             if (File.Exists(z)) File.Delete(z);
             if (Directory.Exists(un)) Directory.Delete(un, true);
@@ -133,6 +135,8 @@ class Installer
             try { File.Copy(me, In("VoiceBar.exe"), true); } catch (IOException) { }      // the installed one is open: keep it
         Finish(App);
     }
+
+    static bool Works(string exe) { try { return Exec(exe, "--version", null).Item1 == 0; } catch (Exception) { return false; } }
 
     // uv gives no total, so the bar follows how much has arrived on disk.
     Timer Follow(string dir, double size, double from, double to)
@@ -171,7 +175,7 @@ class Installer
         {
             Brain.Note = Text.Get("packages");
             using (var t = new Timer(_ => { Brain.Share += (0.95 - Brain.Share) * 0.02; }, null, 500, 500))
-                Exec("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command \"irm https://claude.ai/install.ps1 | iex\"", null);
+                Exec("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -Command \"irm https://claude.ai/install.ps1 | iex\"", null, 600000);
             // No luck? VoiceBar works without it, and gets it when you press Connect Claude.
         }
         Finish(Brain);
@@ -242,6 +246,7 @@ class Installer
                 using (var res = (HttpWebResponse)req.GetResponse())
                 {
                     if (res.StatusCode != HttpStatusCode.PartialContent) have = 0;
+                    long due = Math.Max(size, res.ContentLength > 0 ? have + res.ContentLength : 0);
                     using (var from = res.GetResponseStream())
                     using (var to = new FileStream(part, have > 0 ? FileMode.Append : FileMode.Create))
                     {
@@ -253,6 +258,7 @@ class Installer
                             if (progress != null) progress(have);
                         }
                     }
+                    if (have < due) throw new IOException("connection dropped");      // closed early, without an error
                 }
                 if (size == 0 || have >= size) break;
             }
@@ -288,7 +294,7 @@ class Installer
     {
         if (r.Item1 != 0) throw new Exception(r.Item2.Trim().Split('\n').LastOrDefault(l => l.Trim() != "") ?? "error " + r.Item1);
     }
-    public static Tuple<int, string> Exec(string exe, string args, Dictionary<string, string> env)
+    public static Tuple<int, string> Exec(string exe, string args, Dictionary<string, string> env, int limit = -1)
     {
         var i = new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         if (env != null) foreach (var e in env) i.EnvironmentVariables[e.Key] = e.Value;
@@ -297,7 +303,9 @@ class Installer
         {
             DataReceivedEventHandler add = (s, e) => { if (e.Data != null) lock (text) text.AppendLine(e.Data); };
             p.OutputDataReceived += add; p.ErrorDataReceived += add;
-            p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine(); p.WaitForExit();
+            p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine();
+            if (limit > 0 && !p.WaitForExit(limit)) { Exec("taskkill.exe", "/T /F /PID " + p.Id, null); return Tuple.Create(-1, "took too long"); }
+            p.WaitForExit();
             lock (text) return Tuple.Create(p.ExitCode, text.ToString());
         }
     }
@@ -479,7 +487,7 @@ class Launcher : Window
     async void Link(string key)
     {
         if (key == "folder") Process.Start("explorer.exe", "\"" + inst.Dir + "\"");
-        if (key == "repair") { await Task.Run(() => inst.Stop()); File.Delete(inst.In("ready")); Install(); }
+        if (key == "repair") { await Task.Run(() => inst.Stop()); Install(); }      // "ready" stays: offline, the old copy still starts
         if (key == "remove" && MessageBox.Show(this, Text.Get("remove2"), "VoiceBar", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
         { await Task.Run(() => inst.Remove()); Close(); }
     }

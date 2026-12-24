@@ -73,7 +73,7 @@ def _fetch(url, dest, size=None, sha=None, progress=None):
         return
     part = dest.with_name(dest.name + ".part")
     for attempt in range(6):
-        have = part.stat().st_size if part.exists() else 0
+        have = part.stat().st_size if part.exists() and size else 0
         if size and have >= size:
             break
         req = urllib.request.Request(url, headers={"User-Agent": "VoiceBar", **({"Range": f"bytes={have}-"} if have else {})})
@@ -81,6 +81,7 @@ def _fetch(url, dest, size=None, sha=None, progress=None):
             with urllib.request.urlopen(req, timeout=30) as r:
                 if have and r.status != 206:
                     have = 0
+                due = have + int(r.headers.get("Content-Length") or 0)
                 with open(part, "ab" if have else "wb") as f:
                     while True:
                         block = r.read(1 << 18)
@@ -90,8 +91,9 @@ def _fetch(url, dest, size=None, sha=None, progress=None):
                         have += len(block)
                         if progress:
                             progress(have)
-            if not size or have >= size:
-                break
+            if have < max(due, size or 0):       # closed early, without an error
+                raise ConnectionError(f"only {have} bytes of {dest.name} arrived")
+            break
         except urllib.error.HTTPError as e:
             if e.code != 416:
                 raise
@@ -109,6 +111,24 @@ def _fetch(url, dest, size=None, sha=None, progress=None):
             part.unlink()
             raise OSError(f"{dest.name} arrived damaged")
     part.replace(dest)
+
+
+def distrust(name):
+    """Pack `name` won't open: throw away what may be damaged, so ensure() gets it again."""
+    folder = MODELS / name
+    if name not in PACKS or not (folder / "ready").exists():
+        return
+    (folder / "ready").unlink()
+    for f in folder.iterdir():
+        size, sha = (PACKS[name]["ours"].get(f.name) or PACKS[name].get("theirs_files", {}).get(f.name) or (None, None))
+        if sha:
+            h = hashlib.sha256()
+            with open(f, "rb") as data:
+                while block := data.read(1 << 20):
+                    h.update(block)
+            if h.hexdigest() == sha:
+                continue
+        f.unlink(missing_ok=True)
 
 
 def ensure(name, progress=None):
