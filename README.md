@@ -6,7 +6,7 @@ A floating voice bar at the top of your Windows screen. Click the mic, say what 
 
 Speak **English, Spanish, Romanian or French**. It works out which one you're speaking, shows what it hears live on the bar (e.g. `RO · deschide Spotify`), and if it realises halfway through that you switched language, it re-hears everything you said in the new one. Replies come back in the language you spoke.
 
-How it works: your mic → Whisper on your PC, offline (large-v3 on an NVIDIA card, VoiceBar's own trained small model on the processor) → an instant command, a learned shortcut, or Claude Code with VoiceBar's own tools clicking and typing for you.
+How it works: your mic → Whisper on your PC, offline (VoiceBar's own trained models: turbo on an NVIDIA card, small on the processor, each with a bigger one for when it isn't sure) → an instant command, a learned shortcut, or Claude Code with VoiceBar's own tools clicking and typing for you.
 
 ## Install
 
@@ -96,7 +96,8 @@ apps: capcut
 | Setting | What it does |
 |---|---|
 | `talk_hotkey`, `cancel_hotkey`, `quit_hotkey`, `toggle_bar_hotkey` | Key combos |
-| `speech_model`, `whisper_device`, `whisper_cpu_model` | Speech model (NVIDIA card: `large-v3`; without one: `small`, then `large-v3-turbo` if the PC is quick enough) |
+| `speech_model`, `whisper_device`, `whisper_cpu_model` | Speech model. The default names mean VoiceBar's own trained versions (NVIDIA card: turbo; without one: small, then turbo if the PC is quick enough) |
+| `second_opinion` | On NVIDIA cards with 8 GB or more, the large model also hears what turbo isn't sure about, about 1 command in 10 (`true`; needs about 1.7 GB more video memory) |
 | `cpu_helper` | A small speech model on the processor (about 300 MB of RAM) that answers when a game keeps the graphics card busy, and goes first on PCs without one (`true`) |
 | `languages` | Languages you speak: `["en", "es", "ro", "fr"]`. Fewer = slightly faster and never confused |
 | `live_transcript` | Show what it hears while you talk (GPU only) |

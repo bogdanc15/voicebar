@@ -1,7 +1,8 @@
 """Speech-to-text for VoiceBar, tuned for short spoken commands in several languages.
 
-- Runs Whisper large-v3 on the GPU, compressed (int8) so it needs about 1.7 GB of video
-  memory (falls back to a small model on the CPU if CUDA fails).
+- Runs VoiceBar's own trained Whisper turbo on the GPU, compressed (int8). When it isn't sure,
+  about 1 command in 10, the trained large model hears it too: nearly as accurate as asking
+  that one every time, and about four times as quick. (A small model on the CPU if CUDA fails.)
 - One pass per command. The slow part of Whisper is "encoding" the sound; writing out the
   words is quick. So the sound is encoded once, and the language check and the transcripts
   in each possible language all reuse that. The window is as long as the command (10 s at
@@ -157,7 +158,7 @@ FIXES = {
            (r"\bporne[sșş]te[- ]?mii\b", "pornește-mi"), (r"\bdeschide[- ]?mii\b", "deschide-mi"),
            (r"\byoutube\.com (?=s[aă]\b)", "YouTube cum "),
            (r"\bcap ?cot\b", "CapCut"), (r"\bopera gi[xc]s?\b", "Opera GX"),
-           (r"\bGK ?5\b", "GTA 5")],
+           (r"\bGK ?5\b", "GTA 5"), (r"\b(fac(?:i|e|em)?|rețetă de) plătite\b", r"\1 clătite")],
     "es": [(r"\bforni?te\b", "Fortnite"), (r"\broglox\b", "Roblox"), (r"\bcap ?cot\b", "CapCut")],
     "fr": [(r"^(\W*)(?:mais|met|m'est|nait|mes)(?= (?:la|le|l'|de la|du|les|une?|en pause|pause|plus fort|moins fort)\b)", r"\1Mets"),
            (r"\bmontre(?= (?:un peu )?le (?:volume|son)\b)", "monte"), (r"\bcouples? sont\b", "coupe le son"),
@@ -242,10 +243,15 @@ class Recognizer:
     QUICK_DOUBT = -0.15  # ...and below this confidence it listens again with the usual window
     PATIENCE = 0.7     # seconds the graphics card gets before the processor starts too
     SURE = -0.2        # the small model's confidence that is enough on its own (4% wrong words)
+    SURE_ASK = -0.1    # the same on PCs without a card: our turbo hears a fifth of the commands again, 321 of 373 right instead of 310
     SURE_KNOWN = -0.4  # ... when what it heard is a command VoiceBar knows by heart
+    SURE_TURBO = -0.05 # below this confidence turbo asks the large model, if there's room for it on the card
     AT_MOST = 4.0      # after this many seconds the processor's answer has to do
     names = False      # hint the names in name_hints()? Too slow on the processor
     helper = None      # the small model on the processor (a Recognizer of its own)
+    second = None      # the large model on the graphics card, next to turbo (also a Recognizer)
+    second_rests = 0   # don't ask it before this time: the card is busy with a game
+    name = None        # the main model's name
     known = staticmethod(lambda text, lang: False)
 
     def __init__(self, cfg):
@@ -262,16 +268,18 @@ class Recognizer:
         """The best model that's already on this PC. self.better is set to (model, device) if
         this PC can do better once something is downloaded: see upgrade()."""
         import packs
-        best, turbo = self.cfg.get("speech_model", "large-v3"), "large-v3-turbo"
+        asked, old_turbo = self.cfg.get("speech_model", "large-v3"), "large-v3-turbo"
+        best, turbo = packs.ours(asked), packs.ours(old_turbo)       # trained by us; the old ones do until they're here
         small = packs.small(self.cfg, self.languages)
         self.better = None
         gpu = self.cfg.get("whisper_device", "auto") != "cpu" and packs.nvidia_memory() >= 3500
         if gpu and packs.gpu_libraries():
-            for name in dict.fromkeys((best, turbo, small)):
+            for name in dict.fromkeys((best, asked, turbo, old_turbo, small)):
                 path = packs.local(name)
                 if path:
                     try:
                         self._use(self._open(path, "cuda"))
+                        self.name = name
                         print(f"Speech model '{name}' is on the graphics card.")
                         self.better = None if name == best else (best, "cuda")
                         return self.model, "cuda"
@@ -282,7 +290,7 @@ class Recognizer:
         # "Too slow for turbo" was measured once, perhaps at a busy moment: try again after two weeks.
         slow = self.cfg.get("cpu_turbo") is False and time.time() - self.cfg.get("cpu_turbo_checked", 9e9) < 14 * 86400
         self.better = (best, "cuda") if gpu else None if slow else (turbo, "cpu")
-        first = turbo if self.cfg.get("cpu_turbo") and packs.local(turbo) else small
+        first = next((n for n in (turbo, old_turbo) if packs.local(n)), small) if self.cfg.get("cpu_turbo") else small
         names = list(dict.fromkeys((first, small, "voicebar-small", "small")))
         for name in names:
             try:
@@ -329,14 +337,47 @@ class Recognizer:
         name, device = self.better
         if device == "cuda":
             packs.install_gpu_libraries()
-        model = self._open(packs.ensure(name, progress), device)
+        path = packs.ensure(name, progress)
+        model = self._open(path, device)
         if device == "cpu" and self.trial_seconds > 2.2:        # + ~0.4 s to write it out
             self.better = None
             return None
         with self.lock:
             self._use(model)
-            self.device, self.better = device, None
+            self.device, self.better, self.name = device, None, os.path.basename(str(path))
         return name
+
+    def add_second(self, progress=None):
+        """Get the large model next to turbo, if this graphics card has room for both. True if it did."""
+        import packs
+        if self.second or self.device != "cuda" or self.name != "voicebar-turbo" or self.cfg.get("second_opinion", True) is False:
+            return False
+        if packs.nvidia_memory() < 7500:
+            return False
+        path = packs.ensure("voicebar-large", progress)
+        if packs.nvidia_memory("free") < 3500:           # a game is using it: next time
+            return False
+        s = Recognizer.__new__(Recognizer)
+        s.cfg, s.languages, s.lang, s.device = self.cfg, self.languages, self.lang, "cuda"
+        s._use(s._open(path, "cuda"))
+        self.second = s
+        return True
+
+    def _ask_second(self, work):
+        """work(large model), or None if there isn't one or the card is too busy for it."""
+        s = self.second
+        if s is None or time.time() < self.second_rests:
+            return None
+        s.languages, s.lang, t = self.languages, self.lang, time.time()
+        try:
+            out = work(s)
+        except Exception as e:                           # no video memory left, for example
+            print(f"(second opinion: {e})")
+            self.second_rests = time.time() + 600
+            return None
+        if time.time() - t > 1.5:
+            self.second_rests = time.time() + 120
+        return out
 
     def newer_small(self):
         """A copy from before 1.4 has the original small model: get ours and use that instead.
@@ -474,11 +515,11 @@ class Recognizer:
         speech = get_speech_timestamps(audio, self.vad)
         if not speech:
             return "", self.lang
-        audio = np.concatenate(collect_chunks(audio, speech)[0], axis=0)
+        whole, audio = audio, np.concatenate(collect_chunks(audio, speech)[0], axis=0)
         feats = self.model.feature_extractor(audio)[:, :-1]
         n = feats.shape[-1]
         if n > 2800:                                     # nearly 30 s or longer: the usual way
-            return self._careful(audio, None)
+            return self._careful(audio, None)            # turbo is as good as the large one at these
         window = min(3000, max(self.MIN_WINDOW, -(-(n + 200) // 100) * 100))
         words, more = build_prompt(user_vocabulary()[:12]), build_prompt(name_hints()) if self.names else None
         short = min(window, max(self.QUICK_WINDOW, -(-(n + 100) // 50) * 50)) if getattr(self.model, "quick", False) else window
@@ -489,8 +530,12 @@ class Recognizer:
                 best, (text, conf, silence) = again
         self.conf = conf
         if live:
-            self.final = bool(text) and conf >= self.DOUBT
+            self.final = bool(text) and conf >= (self.SURE_TURBO if self.second else self.DOUBT)
             return ("" if PHANTOM.match(text) else text), best
+        if conf < self.SURE_TURBO:
+            other = self._ask_second(lambda s: s._hear(whole))
+            if other and (other[0] or conf < self.DOUBT):
+                return other
         if conf < self.DOUBT and window < 2000:          # doubtful: listen again, longer window, no hint
             again = self._read(feats, 2000)
             if again[1][1] > conf:
@@ -528,7 +573,7 @@ class Recognizer:
             h.languages, h.lang = self.languages, self.lang
             text, lang = h._hear(audio, live=True)
             conf = h.conf
-        return text, lang, bool(text) and (conf >= self.SURE or conf >= self.SURE_KNOWN and self.known(text, lang))
+        return text, lang, bool(text) and (conf >= (self.SURE if self.device == "cuda" else self.SURE_ASK) or conf >= self.SURE_KNOWN and self.known(text, lang))
 
     def _small_first(self, audio, live):
         """No graphics card: the big model only when the small one isn't sure."""

@@ -972,17 +972,24 @@ def main():
         if r.better:
             upgrade_model(r)
             helper()
+        try:
+            if r.add_second(getting_better):
+                print("The large speech model checks what turbo isn't sure about.")
+        except Exception as e:                       # tried again at the next start
+            print(f"(the large speech model isn't here yet: {e})")
+        if speech_state["text"].startswith("Getting"):
+            speech_state["text"] = ""
+
+    def getting_better(done):
+        speech_state["text"] = f"Getting better: {done:.0%}"
 
     def upgrade_model(r):
         name, device = r.better
         print(f"Getting a better speech model in the background ('{name}')...")
         speech_state["text"] = "Getting better..."
-
-        def progress(done):
-            speech_state["text"] = f"Getting better: {done:.0%}"
         for wait in (60, 300, 1800, None):
             try:
-                got = r.upgrade(progress)
+                got = r.upgrade(getting_better)
                 break
             except Exception as e:
                 print(f"The better speech model isn't here yet: {e}")

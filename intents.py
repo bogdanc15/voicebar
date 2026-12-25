@@ -408,6 +408,12 @@ def _norm(s):
     return re.sub(r"[^a-z0-9 ]", "", fold(s)).strip()
 
 
+# "Poți porni Spotify?" is the same command as "pornește Spotify"
+_RO_DO = {"porni": "pornește", "opri": "oprește", "lansa": "lansează", "trece": "treci", "relua": "reia", "mări": "mărește",
+          "micșora": "micșorează", "reduce": "redu"}
+_RO_CAN = re.compile(rf"(?i)\b(po[tțţ]i|putea)((?: te rog)?(?: (?:îmi|imi|mi))?) ({'|'.join(_RO_DO)})\b")
+
+
 def _clean(text):
     """Whisper's punctuation and hyphens out: "Băi, poți să-mi pornești Steam-ul?" ->
     "Băi poți să mi pornești Steam ul"."""
@@ -417,6 +423,7 @@ def _clean(text):
     t = re.sub(r"[,;:!?…]+|\.+(?=\s|$)", " ", t)
     t = re.sub(r"(?i)\b(?:you tube|iu tub|you tub)\b", "YouTube", t)
     t = re.sub(r"(?i)\bspotif(?:ai|ay|i)\b", "Spotify", t)
+    t = _RO_CAN.sub(lambda m: f"{m[1]}{m[2]} {_RO_DO[m[3].lower()]}", _SPACES.sub(" ", t))
     return _SPACES.sub(" ", t).strip()
 
 

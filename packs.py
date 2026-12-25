@@ -30,6 +30,16 @@ PACKS = {
         "ours": {"model.bin": (819451001, "f7dba4a56b0d641cf19b04e35e7cccddf1566fe67b8f3a4d6486c6639cc787f7")},
         "ours_more": ["config.json", "tokenizer.json", "vocabulary.json", "preprocessor_config.json"],
         "theirs": "mobiuslabsgmbh/faster-whisper-large-v3-turbo", "theirs_size": 1618000000},
+    # "large-v3" after the same lessons: turbo's second opinion on graphics cards with room for both.
+    "voicebar-large": {
+        "ours": {"model.bin": (1551326177, "ac120c4b5952b9527783f470afa01bb51501a0a16d52033315e7591cdda51b18")},
+        "ours_more": ["config.json", "tokenizer.json", "vocabulary.json", "preprocessor_config.json"],
+        "theirs": "", "theirs_size": 0},
+    # "large-v3-turbo" after the same lessons as below: better on commands than large-v3, and half its size.
+    "voicebar-turbo": {
+        "ours": {"model.bin": (814054531, "0c9e4183e19565c9581fe88979a80e6134c7e5f1278cec6cda46e9e078cc2c66")},
+        "ours_more": ["config.json", "tokenizer.json", "vocabulary.json", "preprocessor_config.json"],
+        "theirs": "", "theirs_size": 0},
     # "small" after extra lessons in spoken commands (Romanian, French, Spanish, English), 8-bit.
     "voicebar-small": {
         "ours": {"model.bin": (244612629, "e6a0d0d5d283057f04ab27cd90fdf4b96bd47920ca58cfa3a5fca5ef7b0c0ff7")},
@@ -41,6 +51,14 @@ PACKS = {
         "theirs_files": {"model.bin": (483546902, "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"),
                          "config.json": None, "tokenizer.json": None, "vocabulary.txt": None}},
 }
+
+# Models we've trained further ourselves, and what they take over from.
+OURS = {"large-v3": "voicebar-turbo", "large-v3-turbo": "voicebar-turbo", "small": "voicebar-small"}
+
+
+def ours(name):
+    """Our own trained version of speech model `name`, if there is one."""
+    return OURS.get(name, name)
 
 
 def local(name):
@@ -151,6 +169,12 @@ def ensure(name, progress=None):
     except (urllib.error.HTTPError, FileNotFoundError):
         if name == "voicebar-small":
             return ensure("small", progress)
+        if name == "voicebar-turbo":
+            if local("large-v3") or local("large-v3-turbo"):
+                raise                            # keep using that one, and try again later
+            return ensure("large-v3-turbo", progress)
+        if not pack["theirs"]:
+            raise
         if "theirs_files" not in pack:
             from faster_whisper.utils import download_model
             return download_model(name)
@@ -162,10 +186,10 @@ def ensure(name, progress=None):
     return str(folder)
 
 
-def nvidia_memory():
-    """Video memory of the NVIDIA card in MB, 0 without one."""
+def nvidia_memory(what="total"):
+    """Video memory of the NVIDIA card in MB ("total" or "free"), 0 without one."""
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
+        out = subprocess.run(["nvidia-smi", f"--query-gpu=memory.{what}", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW).stdout
         return max((int(x) for x in out.split() if x.isdigit()), default=0)
     except (OSError, subprocess.SubprocessError):
