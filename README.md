@@ -18,7 +18,7 @@ That's it, no account needed to install: the bar appears at the top of your scre
 
 Open VoiceBar from the Desktop any time to start, stop, repair or uninstall it. Repairing keeps your settings.
 
-**Requirements:** Windows 10 or 11, a microphone, and internet for setup. An NVIDIA graphics card (about 2 GB of free video memory) makes speech recognition much faster and more accurate, especially in Romanian, but isn't required.
+**Requirements:** Windows 10 or 11, a microphone, and internet for setup. An NVIDIA graphics card (about 1 GB of free video memory, or 3 GB on cards with 8 GB or more, where a second model double-checks) makes speech recognition much faster and more accurate, especially in Romanian, but isn't required.
 
 ### Connect Claude
 
