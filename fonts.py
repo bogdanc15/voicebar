@@ -6,7 +6,9 @@ may be used but not passed on. Fonts that lack Romanian letters (small a with a 
 a comma) get those marks drawn onto the plain letter; anything else they lack is shown in Segoe UI.
 """
 import ctypes
+import hashlib
 import re
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 
@@ -41,7 +43,7 @@ def face_file(bold=False):
     """The font to draw with: your own, else Outfit, else None (Segoe UI does it all)."""
     if own():
         return own()
-    f = OUTFIT / ("Outfit-SemiBold.ttf" if bold else "Outfit-Regular.ttf")
+    f = OUTFIT / ("SemiBold.ttf" if bold else "Regular.ttf")
     try:
         ImageFont.truetype(str(f), 40)
         return str(f)
@@ -160,11 +162,25 @@ def _tinted(color, mask):
     return im
 
 
+def _copy(path):
+    """Windows locks a font file for as long as it's lent, and an update can't replace a locked
+    file. So Windows gets a copy in the temp folder and VoiceBar's own file stays free."""
+    data = Path(path).read_bytes()
+    copy = Path(tempfile.gettempdir()) / f"VoiceBar-{hashlib.sha256(data).hexdigest()[:16]}{Path(path).suffix}"
+    if not copy.exists() or copy.read_bytes() != data:
+        copy.write_bytes(data)
+    return str(copy)
+
+
 @lru_cache(None)
 def _tk_family():
     """Lend the font to this program only (nothing is installed) and return its name."""
     path = face_file()
-    if path and ctypes.windll.gdi32.AddFontResourceExW(path, 0x10, 0):
+    try:
+        lent = path and ctypes.windll.gdi32.AddFontResourceExW(_copy(path), 0x10, 0)
+    except OSError:                         # no room for the copy: the text box is in Segoe UI
+        lent = 0
+    if lent:
         return _probe(path).getname()[0]
     return None
 

@@ -1372,7 +1372,10 @@ def main():
                 if holding:
                     bar.call(bar.set_state, "idle")
                 if manual:
-                    bar.call(bar.show_reply, "Couldn't update just now (are you online?).")
+                    import urllib.error
+                    offline = isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError))
+                    bar.call(bar.show_reply, "Couldn't update just now (are you online?)." if offline else
+                             "The update didn't work. Quit VoiceBar, open it again and try once more.")
             finally:
                 if holding:                                # it didn't work: back to normal
                     busy.clear()

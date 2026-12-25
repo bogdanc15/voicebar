@@ -9,6 +9,7 @@ packages, and restarts itself.
 To ship an update: push to GitHub, bump "version" in app.json, and publish a
 release tagged with that version (e.g. v1.1.0).
 """
+import filecmp
 import io
 import json
 import os
@@ -98,13 +99,17 @@ def apply(rel, log=print):
 
 def _copy_app(src):
     """The new files, each in one move. app.json goes last: until then this still counts as the
-    old version, so an update that was cut short is simply done again."""
+    old version, so an update that was cut short is simply done again.
+    (1.6.0 keeps outfit/Outfit-Regular.ttf locked while it runs and copies every file: never ship
+    a file with that name again, or those copies can't update.)"""
     items = [i for i in src.rglob("*") if i.is_file() and i.relative_to(src).parts[0] not in KEEP]
     late = {"requirements.txt": 1, "app.json": 2}
     for item in sorted(items, key=lambda i: late.get(str(i.relative_to(src)), 0)):
         if item.name == "app.json" and (src / "config.json").exists():
             _merge_config(src / "config.json")
         dest = HERE / item.relative_to(src)
+        if dest.is_file() and filecmp.cmp(item, dest, shallow=False):
+            continue                          # the same already (and maybe in use)
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + ".new")
         shutil.copyfile(item, part)
