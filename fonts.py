@@ -1,5 +1,5 @@
-"""The letters VoiceBar is drawn with. Normally Windows' own (Segoe UI); to use another font, put its
-.ttf or .otf file in the "fonts" folder next to this file and restart VoiceBar.
+"""The letters VoiceBar is drawn with: Outfit (outfit folder, SIL Open Font License). To use another
+font, put its .ttf or .otf file in the "fonts" folder next to this file and restart VoiceBar.
 
 That folder is yours: it isn't part of the project and updates leave it alone, because many fonts
 may be used but not passed on. Fonts that lack Romanian letters (small a with a breve, s and t with
@@ -13,6 +13,7 @@ from pathlib import Path
 from PIL import ImageFont
 
 FOLDER = Path(__file__).resolve().parent / "fonts"
+OUTFIT = Path(__file__).resolve().parent / "outfit"
 PLAIN, BOLD = r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\seguisb.ttf"
 TK = "Segoe UI Variable Text"
 MARKS = {"ă": ("a", "breve"), "Ă": ("A", "breve"), "ș": ("s", "comma"), "Ș": ("S", "comma"), "ş": ("s", "comma"),
@@ -33,6 +34,19 @@ def own():
         except (OSError, ValueError):
             print(f"(can't use the font {f.name})")
     return None
+
+
+@lru_cache(None)
+def face_file(bold=False):
+    """The font to draw with: your own, else Outfit, else None (Segoe UI does it all)."""
+    if own():
+        return own()
+    f = OUTFIT / ("Outfit-SemiBold.ttf" if bold else "Outfit-Regular.ttf")
+    try:
+        ImageFont.truetype(str(f), 40)
+        return str(f)
+    except (OSError, ValueError):
+        return None
 
 
 @lru_cache(None)
@@ -75,7 +89,7 @@ class Face:
     """A font at one size: getlength(), draw() and box()."""
 
     def __init__(self, size, bold=False):
-        self.path, self.bold = own(), bold
+        self.path, self.bold = face_file(bold), bold and own()
         self.std = _load(BOLD if bold else PLAIN, size)
         self.font = ImageFont.truetype(self.path, round(size * _scale(self.path))) if self.path else self.std
         self.size = size
@@ -86,6 +100,8 @@ class Face:
             return self.std, text, ()
         plain, marks = [], []
         for c in text:
+            if c in "ţŢ" and not has(self.path, c):        # the old way to write Romanian ț
+                c = "ț" if c == "ţ" else "Ț"
             if not has(self.path, c):
                 if c not in MARKS:
                     return self.std, text, ()
@@ -105,7 +121,7 @@ class Face:
     def draw(self, d, xy, text, fill, anchor="la"):
         f, plain, marks = self._split(text)
         d.text(xy, plain, font=f, fill=fill, anchor=anchor)
-        if self.bold and f is self.font and self.path:        # these fonts often have one weight: thicken it
+        if self.bold and f is self.font:        # these fonts often have one weight: thicken it
             d.text((xy[0] + max(0.35, f.size * 0.025), xy[1]), plain, font=f, fill=fill, anchor=anchor)
         if not marks:
             return
@@ -147,7 +163,7 @@ def _tinted(color, mask):
 @lru_cache(None)
 def _tk_family():
     """Lend the font to this program only (nothing is installed) and return its name."""
-    path = own()
+    path = face_file()
     if path and ctypes.windll.gdi32.AddFontResourceExW(path, 0x10, 0):
         return _probe(path).getname()[0]
     return None
@@ -156,6 +172,6 @@ def _tk_family():
 def tk(size, text=""):
     """The font for Windows' own text boxes. They can't add marks, so such text is in Segoe UI."""
     family = _tk_family()
-    if family and all(has(own(), c) for c in set(text)):
-        return family, round(size * _scale(own()))
+    if family and all(has(face_file(), c) for c in set(text)):
+        return family, round(size * _scale(face_file()))
     return TK, size

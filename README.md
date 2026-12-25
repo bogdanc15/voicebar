@@ -94,7 +94,7 @@ apps: capcut
 
 ## Your own font and sounds
 
-- **Font:** put a `.ttf` or `.otf` file in a folder called `fonts` in VoiceBar's folder and restart it. Remove it to go back.
+- **Font:** VoiceBar is drawn in [Outfit](https://github.com/Outfitio/Outfit-Fonts). For another one, put a `.ttf` or `.otf` file in a folder called `fonts` in VoiceBar's folder and restart it. Remove it to go back.
 - **Sounds:** put `my_start.wav` and/or `my_stop.wav` in the `sounds` folder.
 
 Updates leave both alone, and they stay on your PC.
@@ -139,3 +139,5 @@ Everyone's VoiceBar picks up the release within a few hours.
 MIT. See [LICENSE](LICENSE).
 
 VoiceBar's own small speech model is [Whisper small](https://github.com/openai/whisper) (MIT, OpenAI) with extra training on computer-made voice commands and on [FLEURS](https://huggingface.co/datasets/google/fleurs) (Google, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). No recordings from VoiceBar users were used.
+
+The font Outfit in the `outfit` folder is © 2021 The Outfit Project Authors, under the SIL Open Font License 1.1 (`outfit/OFL.txt`).
