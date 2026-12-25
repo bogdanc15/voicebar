@@ -16,3 +16,6 @@ models/
 python/
 uv.exe
 VoiceBar.exe
+# Your own font and sounds (most fonts may not be passed on)
+fonts/
+sounds/my_*.wav

@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 APP_FILE = HERE / "app.json"
 # Never overwritten by an update: they belong to the person using the app.
 KEEP = {".venv", "history", "config.json", "vocabulary.txt", "corrections.json", "learned.json",
-        "voicebar.log", "mcp.json", ".git", "models", "python", "uv.exe", "VoiceBar.exe"}
+        "voicebar.log", "mcp.json", ".git", "models", "python", "uv.exe", "VoiceBar.exe", "fonts"}
 
 
 def app_info():

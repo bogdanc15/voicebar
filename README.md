@@ -64,10 +64,11 @@ Open VoiceBar from the Desktop and click **Uninstall**. It removes the shortcuts
 3. **Early transcription** (idea from Opensky): it transcribes while you're still holding the key, so when you let go the text is usually ready at once.
 4. **Lean Claude:** VoiceBar starts Claude Code without its coding tools, default instructions or your own Claude Code settings, so each step reads ~13k tokens instead of ~79k, and it sends a list of the open windows with each request so Claude rarely needs a screenshot first.
 5. **Quick, checked tools for Claude** (`fast_tools.py`, `desktop.py`): apps, buttons and fields by name (Windows UI Automation, no mouse or screenshots), music and videos, exact volume, window layout, files. Several steps go in one `do` call, so "put Discord on the left and Spotify on the right" is one round trip. Each tool says what really happened, and key presses can be tied to a window so they never land in the wrong one.
-6. **Fast and smart** (idea from WINDOLIVE): both are Claude Sonnet 5.6. Everyday requests get quick answers. Multi-step ones, with "then", several "and"s or long requests (in any of the four languages), get more thinking, as does anything the quick one gets stuck on. Both stay running, so neither has to start up first. To use less of your Claude plan, set `claude_model` to `claude-haiku-5-5`.
+6. **Fast and thorough** (idea from WINDOLIVE): both are Claude Sonnet 5.6. Everyday requests, also several in a row, get quick answers. Requests to think about (conditions, exceptions, comparisons, plans, sums, longer writing; in any of the four languages) go to one that plans first and checks its result, as does anything the quick one gets stuck on. Questions about the weather, news, prices or scores are looked up on the web and answered in the bar.
 7. **One listen, four languages:** the sound is analysed once, in a window as long as your command instead of Whisper's usual 30 seconds. Then it's written out in all four languages and the version that makes the most sense wins.
 8. **No needless waiting:** commands it knows by heart are sent 0.35-0.5 s after you stop talking instead of 0.8 s.
-9. **Sounds-like matching:** "Dumă pe Discord" or "Con la canción anterior" still does what you meant.
+9. **A head start:** Claude begins on your request in the pause after your last word, about half a second earlier. Its actions wait behind a gate (`gate.py`) until it's certain that you've finished; if you go on talking, that start is dropped and nothing of it happens. At most three per recording.
+10. **Sounds-like matching:** "Dumă pe Discord" or "Con la canción anterior" still does what you meant.
 
 Ideas adapted from [winsight-mcp](https://github.com/hegdeadithyak/winsight-mcp), [mcp-windows](https://github.com/sbroenne/mcp-windows), [Microsoft UFO](https://github.com/microsoft/UFO), [Opensky](https://github.com/saadkamal/opensky), [WINDOLIVE](https://github.com/mustafabushra/WINDOLIVE) and [Skywin](https://github.com/Aditya-eng/Skywin), all MIT-licensed.
 
@@ -91,12 +92,22 @@ apps: capcut
 - **`vocabulary.txt`** lists names and words to recognise, one per line. Your installed apps and Steam games are already known to Claude.
 - **`history/`** keeps the last 200 recordings with what they were heard as (or what you corrected them to).
 
+## Your own font and sounds
+
+- **Font:** put a `.ttf` or `.otf` file in a folder called `fonts` in VoiceBar's folder and restart it. Remove it to go back.
+- **Sounds:** put `my_start.wav` and/or `my_stop.wav` in the `sounds` folder.
+
+Updates leave both alone, and they stay on your PC.
+
 ## Settings (`config.json`)
 
 | Setting | What it does |
 |---|---|
 | `talk_hotkey`, `cancel_hotkey`, `quit_hotkey`, `toggle_bar_hotkey` | Key combos |
 | `speech_model`, `whisper_device`, `whisper_cpu_model` | Speech model. The default names mean VoiceBar's own trained versions (NVIDIA card: turbo; without one: small, then turbo if the PC is quick enough) |
+| `look` | `auto` (Christmas from 1 December to 7 January), `christmas` or `classic` |
+| `sounds` | A short sound when it starts and stops listening (`true`) |
+| `head_start` | Let Claude begin in the pause after your last word (`true`; `false` uses a little less of your plan) |
 | `second_opinion` | On NVIDIA cards with 8 GB or more, the large model also hears what turbo isn't sure about, about 1 command in 10 (`true`; needs about 1.7 GB more video memory) |
 | `cpu_helper` | A small speech model on the processor (about 300 MB of RAM) that answers when a game keeps the graphics card busy, and goes first on PCs without one (`true`) |
 | `languages` | Languages you speak: `["en", "es", "ro", "fr"]`. Fewer = slightly faster and never confused |

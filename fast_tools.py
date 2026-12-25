@@ -534,12 +534,34 @@ def send(msg):
     _out.flush()
 
 
+def _requests():
+    """Requests as they come in, each with the turn it belongs to (see gate.py). They're read by a
+    thread of their own, so a call that's cancelled while it waits is noticed."""
+    import queue
+    import threading
+    import gate
+    door, box = gate.from_env(), queue.Queue()
+
+    def read():
+        for line in sys.stdin:
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if req.get("method") == "notifications/cancelled":
+                CANCELLED.add((req.get("params") or {}).get("requestId"))
+            box.put((req, door.read()[0] if door else 0))
+        box.put(None)
+    threading.Thread(target=read, daemon=True).start()
+    while (item := box.get()) is not None:
+        yield (*item, door)
+
+
+CANCELLED = set()
+
+
 def main():
-    for line in sys.stdin:
-        try:
-            req = json.loads(line)
-        except json.JSONDecodeError:
-            continue
+    for req, turn, door in _requests():
         rid, method = req.get("id"), req.get("method")
         if rid is None:          # notifications need no answer
             continue
@@ -554,6 +576,8 @@ def main():
             p = req.get("params", {})
             image = None
             try:
+                if rid in CANCELLED or door and not door.wait(turn, lambda: rid in CANCELLED):
+                    raise RuntimeError("not done: the user went on talking")
                 if p.get("name") == "screenshot":
                     win = (p.get("arguments") or {}).get("window")
                     problem = _bring(win)

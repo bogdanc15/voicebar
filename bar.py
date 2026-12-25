@@ -13,8 +13,10 @@ import tkinter as tk
 from ctypes import wintypes as wt
 from pathlib import Path
 
-import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
+from PIL import Image, ImageDraw, ImageFilter, ImageTk
+
+import fonts
+import theme
 
 HERE = Path(__file__).resolve().parent
 try:
@@ -27,16 +29,14 @@ except Exception:
     pass
 
 # ---- colours -----------------------------------------------------------------
-PILL = "#20252f"
-EDGE = "#353c4a"
+C = dict(theme.CLASSIC)  # the ones that change with the look (theme.py)
 FG = "#eef1f6"
-DIM = "#98a0ad"
+LINK = "#6ea8ff"
 BLUE = "#3b82f6"      # idle mic
 RED = "#ef4444"       # listening
 AMBER = "#f59e0b"     # working
 KEY = "#010101"       # see-through colour of the top window
 SS = 4                # supersampling for drawn shapes
-FONT_FILE = r"C:\Windows\Fonts\segoeui.ttf"
 
 
 def _rgb(h):
@@ -96,6 +96,30 @@ def _hwnd(widget):
     return user32.GetParent(widget.winfo_id())
 
 
+class _MONITOR(ctypes.Structure):
+    _fields_ = [("size", wt.DWORD), ("all", wt.RECT), ("work", wt.RECT), ("flags", wt.DWORD)]
+
+
+user32.MonitorFromPoint.restype = wt.HMONITOR
+user32.MonitorFromPoint.argtypes = [wt.POINT, wt.DWORD]
+user32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(_MONITOR)]
+user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+
+
+def work_area(x, y):
+    """(left, top, right, bottom) of the screen this point is on, without the taskbar."""
+    mi = _MONITOR(ctypes.sizeof(_MONITOR))
+    if not user32.GetMonitorInfoW(user32.MonitorFromPoint(wt.POINT(x, y), 2), ctypes.byref(mi)):
+        return 0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    return mi.work.left, mi.work.top, mi.work.right, mi.work.bottom
+
+
+def set_visible(hwnd, on):
+    """Show (without taking the focus) or hide a window, straight away. Tk's own way first shows
+    it where it was the last time, which looked like the menu jumping after the bar was moved."""
+    user32.ShowWindow(hwnd, 8 if on else 0)          # SW_SHOWNA / SW_HIDE
+
+
 def make_layered(widget):
     hwnd = _hwnd(widget)
     ex = user32.GetWindowLongPtrW(hwnd, -20)
@@ -103,26 +127,44 @@ def make_layered(widget):
     return hwnd
 
 
-def show_image(hwnd, img, x, y):
-    """Show an RGBA Pillow image as the whole window, with per-pixel transparency."""
-    w, h = img.size
-    a = np.asarray(img.convert("RGBA"), dtype=np.uint16)
-    alpha = a[..., 3:4]
-    bgra = np.concatenate([a[..., 2::-1] * alpha // 255, alpha], axis=2).astype(np.uint8)
-    screen = user32.GetDC(None)
-    mem = gdi32.CreateCompatibleDC(screen)
-    bmi = _BMIH(ctypes.sizeof(_BMIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
-    bits = ctypes.c_void_p()
-    bmp = gdi32.CreateDIBSection(mem, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
-    ctypes.memmove(bits, bgra.tobytes(), w * h * 4)
-    old = gdi32.SelectObject(mem, bmp)
-    user32.UpdateLayeredWindow(hwnd, screen, ctypes.byref(wt.POINT(x, y)), ctypes.byref(wt.SIZE(w, h)),
-                               mem, ctypes.byref(wt.POINT(0, 0)), 0,
-                               ctypes.byref(_BLEND(0, 0, 255, 1)), 2)
-    gdi32.SelectObject(mem, old)
-    gdi32.DeleteObject(bmp)
-    gdi32.DeleteDC(mem)
-    user32.ReleaseDC(None, screen)
+class Layer:
+    """Shows RGBA Pillow images as a whole window, with per-pixel transparency. It keeps its
+    bitmap between pictures, which makes it quick enough for moving ones."""
+
+    def __init__(self, hwnd):
+        self.hwnd, self.size, self.mem, self.bmp = hwnd, None, None, None
+
+    def show(self, img, x, y):
+        w, h = img.size
+        screen = user32.GetDC(None)
+        if self.size != (w, h):
+            self.free()
+            self.mem = gdi32.CreateCompatibleDC(screen)
+            bmi = _BMIH(ctypes.sizeof(_BMIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+            self.bits = ctypes.c_void_p()
+            self.bmp = gdi32.CreateDIBSection(self.mem, ctypes.byref(bmi), 0, ctypes.byref(self.bits), None, 0)
+            self.old = gdi32.SelectObject(self.mem, self.bmp)
+            self.size = (w, h)
+        r, g, b, a = img.convert("RGBa").split()         # RGBa: colours already multiplied by alpha
+        ctypes.memmove(self.bits, Image.merge("RGBA", (b, g, r, a)).tobytes(), w * h * 4)
+        for _ in range(2):
+            if user32.UpdateLayeredWindow(self.hwnd, screen, ctypes.byref(wt.POINT(x, y)), ctypes.byref(wt.SIZE(w, h)),
+                                          self.mem, ctypes.byref(wt.POINT(0, 0)), 0,
+                                          ctypes.byref(_BLEND(0, 0, 255, 1)), 2):
+                break
+            # Tk sometimes makes it a window with one transparency for everything, and Windows then
+            # refuses pictures with their own: taking the "layered" mark off and on again clears that.
+            ex = user32.GetWindowLongPtrW(self.hwnd, -20)
+            user32.SetWindowLongPtrW(self.hwnd, -20, ex & ~0x80000)
+            user32.SetWindowLongPtrW(self.hwnd, -20, ex | 0x80000)
+        user32.ReleaseDC(None, screen)
+
+    def free(self):
+        if self.mem:
+            gdi32.SelectObject(self.mem, self.old)
+            gdi32.DeleteObject(self.bmp)
+            gdi32.DeleteDC(self.mem)
+        self.mem = self.bmp = self.size = None
 
 
 def set_owner(child, owner_hwnd):
@@ -138,7 +180,7 @@ def round_corners(widget):
         for attr, val in ((33, 2), (20, 1)):
             v = ctypes.c_int(val)
             dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), 4)
-        r, g, b = _rgb(EDGE)
+        r, g, b = _rgb(C["EDGE"])
         col = ctypes.c_int(r | (g << 8) | (b << 16))
         dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(col), 4)
     except Exception:
@@ -146,26 +188,28 @@ def round_corners(widget):
 
 
 # ---- artwork --------------------------------------------------------------------
-def pill_image(w, h, margin, radius=None, fill=PILL, edge=EDGE):
+def pill_image(w, h, margin, radius=None, fill=None, edge=None):
     """Rounded pill with a soft drop shadow, anti-aliased. Returns an RGBA image
     of size (w + 2*margin, h + 2*margin)."""
-    W, H, M = (w + 2 * margin) * SS, (h + 2 * margin) * SS, margin * SS
-    R = (radius if radius is not None else h / 2) * SS
-    shadow = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(shadow).rounded_rectangle([M, M + 3 * SS, W - M, H - M + 3 * SS], radius=R, fill=120)
-    shadow = shadow.filter(ImageFilter.GaussianBlur(margin * SS * 0.45))
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    img.putalpha(shadow)
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([M, M, W - M - 1, H - M - 1], radius=R, fill=edge)
+    r = radius if radius is not None else h / 2
+    full = (w + 2 * margin, h + 2 * margin)
+    # the shadow is soft anyway: drawn at normal size, which is ten times as quick
+    shadow = Image.new("L", full, 0)
+    ImageDraw.Draw(shadow).rounded_rectangle([margin, margin + 3, w + margin, h + margin + 3], radius=r, fill=120)
+    img = Image.new("RGBA", full, (0, 0, 0, 0))
+    img.putalpha(shadow.filter(ImageFilter.GaussianBlur(margin * 0.45)))
+    pill = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))
+    d = ImageDraw.Draw(pill)
+    d.rounded_rectangle([0, 0, w * SS - 1, h * SS - 1], radius=r * SS, fill=edge or C["EDGE"])
     b = 1.2 * SS
-    d.rounded_rectangle([M + b, M + b, W - M - 1 - b, H - M - 1 - b], radius=R - b, fill=fill)
-    return img.resize((W // SS, H // SS), Image.LANCZOS)
+    d.rounded_rectangle([b, b, w * SS - 1 - b, h * SS - 1 - b], radius=r * SS - b, fill=fill or C["PILL"])
+    img.alpha_composite(pill.resize((w, h), Image.LANCZOS), (margin, margin))
+    return img
 
 
 def mic_button(size, color):
     S = size * SS
-    im = Image.new("RGBA", (S, S), _rgb(PILL) + (255,))
+    im = Image.new("RGBA", (S, S), _rgb(C["PILL"]) + (255,))
     d = ImageDraw.Draw(im)
     d.ellipse([0, 0, S - 1, S - 1], fill=color)
     w = max(2, int(S * 0.07))
@@ -180,9 +224,9 @@ def gear_button(size, color, ring=None):
     """A settings cog on the pill's colour; `ring` adds a round hover background."""
     import math
     S = size * SS
-    im = Image.new("RGBA", (S, S), _rgb(PILL) + (255,))
+    im = Image.new("RGBA", (S, S), _rgb(C["PILL"]) + (255,))
     d = ImageDraw.Draw(im)
-    bg = ring or PILL
+    bg = ring or C["PILL"]
     if ring:
         d.ellipse([0, 0, S - 1, S - 1], fill=ring)
     c, r_in, r_out, tw = S / 2, S * 0.25, S * 0.335, S * 0.075
@@ -198,16 +242,18 @@ def gear_button(size, color, ring=None):
     return ImageTk.PhotoImage(im.resize((size, size), Image.LANCZOS))
 
 
-def app_icon(size):
-    ico = Image.open(HERE / "icon.png").convert("RGBA").resize((size, size), Image.LANCZOS)
-    bg = Image.new("RGBA", (size, size), _rgb(PILL) + (255,))
+def app_icon(size, look="classic"):
+    ico = Image.open(theme.icon(look)).convert("RGBA").resize((size, size), Image.LANCZOS)
+    bg = Image.new("RGBA", (size, size), _rgb(C["PILL"]) + (255,))
     return ImageTk.PhotoImage(Image.alpha_composite(bg, ico))
 
 
 # ---- the bar ----------------------------------------------------------------------
 class Bar:
     def __init__(self, on_submit, on_mic, on_cancel, on_quit, on_correct=None,
-                 placeholder="Ask Claude...", settings=None):
+                 placeholder="Ask Claude...", settings=None, look="classic"):
+        self.look = look
+        C.update(theme.colors(look))
         self.on_submit, self.on_mic = on_submit, on_mic
         self.placeholder = placeholder
         self.status = placeholder
@@ -229,8 +275,8 @@ class Bar:
         self.back_hwnd = make_layered(back)
         self.x = (back.winfo_screenwidth() - self.W) // 2
         self.y = int(10 * s)
-        self.pill = pill_image(self.W, self.H, self.M)
-        show_image(self.back_hwnd, self.pill, self.x - self.M, self.y - self.M)
+        self.screen = Layer(self.back_hwnd)
+        self._draw_pill()
 
         # front window: icon, text box and mic button
         root = self.root = tk.Toplevel(back)
@@ -245,16 +291,20 @@ class Bar:
         c.place(x=0, y=0)
         # solid fill inside the pill's straight middle part, so nothing see-through shows
         r = self.H // 2
-        c.create_rectangle(r, 2, self.W - r, self.H - 2, fill=PILL, outline="")
+        self.fill = c.create_rectangle(r, 2, self.W - r, self.H - 2, fill=C["PILL"], outline="")
 
         pad = int(7 * s)
         icon_px, mic_px = int(28 * s), int(28 * s)
-        self.icon = app_icon(icon_px)
+        self.icon = app_icon(icon_px, look)
         self.icon_id = c.create_image(pad + icon_px // 2 + 1, self.H // 2, image=self.icon)
 
         left = pad + icon_px + int(10 * s)
-        self.entry = tk.Entry(c, bg=PILL, fg=DIM, insertbackground=FG, relief="flat",
-                              font=("Segoe UI Variable Text", 11), highlightthickness=0, bd=0)
+        self.entry_font = fonts.tk(11, placeholder)
+        self.entry = tk.Entry(c, bg=C["PILL"], fg=C["DIM"], insertbackground=FG, relief="flat",
+                              font=fonts.tk(11, placeholder), highlightthickness=0, bd=0)
+        self.entry_text = tk.StringVar(root)
+        self.entry_text.trace_add("write", self._fit_font)
+        self.entry.config(textvariable=self.entry_text)
         self.entry_w = self.W - left - mic_px - pad - int(8 * s)
         self.entry_win = c.create_window(left, self.H // 2, anchor="w", window=self.entry,
                                          width=self.entry_w)
@@ -264,16 +314,15 @@ class Bar:
         self.entry.bind("<Return>", self._submit)
         self.entry.bind("<Escape>", lambda e: self._give_focus_back())
 
-        self.mic_imgs = {}
-        for name, col in (("idle", BLUE), ("listening", RED), ("working", AMBER)):
-            self.mic_imgs[name] = mic_button(mic_px, col)
-            self.mic_imgs[name + "_hi"] = mic_button(mic_px, _mix(col, "#ffffff", 0.18))
+        self.sizes = icon_px, mic_px, int(24 * s)
+        self._draw_buttons()
         self.mic = c.create_image(self.W - pad - mic_px // 2 - 1, self.H // 2, image=self.mic_imgs["idle"])
         c.tag_bind(self.mic, "<Button-1>", self._mic_click)
         c.tag_bind(self.mic, "<Enter>", lambda e: self._set_hover(True))
         c.tag_bind(self.mic, "<Leave>", lambda e: self._set_hover(False))
 
-        root.bind("<Enter>", self._remember_foreground)
+        root.bind("<Enter>", self._mouse_in)
+        back.bind("<Enter>", self._mouse_in)
         c.tag_bind(self.icon_id, "<ButtonPress-1>", self._drag_start)
         c.tag_bind(self.icon_id, "<B1-Motion>", self._drag)
 
@@ -287,8 +336,6 @@ class Bar:
             self.panel = Panel(self, settings)
             gear_px = int(24 * s)
             gx = self.W - pad - mic_px - int(6 * s) - gear_px // 2
-            self.gear_imgs = {"off": gear_button(gear_px, DIM),
-                              "on": gear_button(gear_px, FG, ring="#2f3644")}
             self.gear = c.create_image(gx, self.H // 2, image=self.gear_imgs["off"], state="hidden")
             self.entry_w_gear = gx - gear_px // 2 - int(4 * s) - left
             c.tag_bind(self.gear, "<Button-1>", lambda e: self.toggle_settings())
@@ -307,10 +354,11 @@ class Bar:
         for w in (c, back):
             w.bind("<Button-3>", lambda e: menu.tk_popup(e.x_root, e.y_root))
 
-        root.after(50, self._pump)
+        root.after(20, self._pump)
         root.after(450, self._animate)
         if self.panel:
             root.after(300, self._hover_watch)
+            root.after(1200, self.panel.prepare)
 
     # ---- thread-safe entry point ----------------------------------------
     def call(self, fn, *args):
@@ -323,7 +371,46 @@ class Bar:
                 fn(*args)
         except queue.Empty:
             pass
-        self.root.after(50, self._pump)
+        self.root.after(20, self._pump)
+
+    # ---- the look: everyday or Christmas (theme.py) ------------------------------
+    def _draw_pill(self):
+        self.pill = pill_image(self.W, self.H, self.M)
+        if self.look == "christmas":
+            r = self.H // 2
+            theme.snow_cap(self.pill, self.M + r * 0.55, self.M + self.W - r * 0.55, self.M + 1.5 * self.s, self.s)
+        self._show_pill()
+
+    def _show_pill(self):
+        self.screen.show(self.pill, self.x - self.M, self.y - self.M)
+
+    def _draw_buttons(self):
+        icon_px, mic_px, gear_px = self.sizes
+        self.mic_imgs = {}
+        for name, col in (("idle", BLUE), ("listening", RED), ("working", AMBER)):
+            self.mic_imgs[name] = mic_button(mic_px, col)
+            self.mic_imgs[name + "_hi"] = mic_button(mic_px, _mix(col, "#ffffff", 0.18))
+        self.gear_imgs = {"off": gear_button(gear_px, C["DIM"]), "on": gear_button(gear_px, FG, ring=C["RING"])}
+
+    def set_look(self, look):
+        """Change everything that's on the screen to another look."""
+        if look == self.look:
+            return
+        waiting = self.entry.cget("fg") == C["DIM"]          # showing a status, not your own typing
+        self.look = look
+        C.update(theme.colors(look))
+        self._draw_pill()
+        self._draw_buttons()
+        self.icon = app_icon(self.sizes[0], look)
+        self.c.itemconfig(self.icon_id, image=self.icon)
+        self.c.itemconfig(self.fill, fill=C["PILL"])
+        self.entry.config(bg=C["PILL"], fg=C["DIM"] if waiting else FG)
+        self._draw_mic()
+        if self.taskbar is not None:
+            self.taskbar.iconbitmap(str(theme.icon(look, "ico")))
+        if self.panel:
+            self._draw_gear()
+            self.panel.restyle()
 
     # ---- state ---------------------------------------------------------------
     def _set_hover(self, on):
@@ -349,10 +436,17 @@ class Bar:
         self.status = text or self.placeholder
         self._show_status()
 
+    def _fit_font(self, *_):
+        """Your own font may lack a letter of what's in the box now (see fonts.py)."""
+        font = fonts.tk(11, self.entry_text.get())
+        if font != self.entry_font:
+            self.entry_font = font
+            self.entry.config(font=font)
+
     def _show_status(self):
         if self.root.focus_get() is self.entry and self.entry.cget("fg") == FG:
             return  # you're typing; don't overwrite
-        self.entry.config(fg=DIM)
+        self.entry.config(fg=C["DIM"])
         self.entry.delete(0, "end")
         self.entry.insert(0, self.status)
 
@@ -360,10 +454,7 @@ class Bar:
     def show_reply(self, text):
         s = self.s
         size = int(13 * s)
-        try:
-            font = ImageFont.truetype(FONT_FILE, size)
-        except OSError:
-            font = ImageFont.load_default()
+        font = fonts.Face(size)
         max_w = self.W - int(36 * s)
         lines = []
         for para in text.splitlines() or [""]:
@@ -376,14 +467,16 @@ class Bar:
                     lines.append(line)
                     line = word
             lines.append(line)
-        lines = lines[:8]
+        if len(lines) > 12:
+            lines = lines[:12]
+            lines[-1] += " ..."
         lh = int(size * 1.45)
         tw = int(max(font.getlength(l) for l in lines)) if lines else 0
         w, h, m = tw + int(28 * s), lh * len(lines) + int(18 * s), int(12 * s)
         img = pill_image(w, h, m, radius=int(12 * s))
         d = ImageDraw.Draw(img)
         for i, l in enumerate(lines):
-            d.text((m + int(14 * s), m + int(9 * s) + i * lh), l, font=font, fill=FG)
+            font.draw(d, (m + int(14 * s), m + int(9 * s) + i * lh), l, FG)
 
         if self.panel:
             self.panel.hide()
@@ -391,19 +484,24 @@ class Bar:
             self.toast = tk.Toplevel(self.back)
             self.toast.overrideredirect(True)
             self.toast.attributes("-topmost", True)
+            self.toast.geometry("1x1-32000-32000")
             self.toast_hwnd = make_layered(self.toast)
+            self.toast_screen = Layer(self.toast_hwnd)
             self.toast.bind("<Button-1>", lambda e: self._hide_toast())
-        x = self.x + (self.W - w) // 2 - m
-        y = self.y + self.H + int(6 * s) - m + self.M // 2
-        self.toast.deiconify()
-        show_image(self.toast_hwnd, img, x, y)
+        l, t, r, b = work_area(self.x + self.W // 2, self.y + self.H // 2)
+        x = max(l, min(self.x + (self.W - w) // 2, r - w)) - m
+        y = self.y + self.H + int(6 * s) + self.M // 2
+        if y + h > b:                                 # the bar is at the bottom of the screen
+            y = self.y - int(6 * s) - h
+        self.toast_screen.show(img, x, y - m)
+        set_visible(self.toast_hwnd, True)
         if self.toast_job:
             self.root.after_cancel(self.toast_job)
-        self.toast_job = self.root.after(8000, self._hide_toast)
+        self.toast_job = self.root.after(max(8000, 65 * len(text)), self._hide_toast)      # longer answers stay longer
 
     def _hide_toast(self):
         if self.toast is not None:
-            self.toast.withdraw()
+            set_visible(self.toast_hwnd, False)
 
     # ---- "correct what it heard" dialog ---------------------------------------
     def ask_correction(self, heard, done):
@@ -411,23 +509,23 @@ class Bar:
         dlg = tk.Toplevel(self.back)
         dlg.title("Correct what VoiceBar heard")
         try:
-            dlg.iconbitmap(str(HERE / "icon.ico"))
+            dlg.iconbitmap(str(theme.icon(self.look, "ico")))
         except tk.TclError:
             pass
-        dlg.config(bg=PILL)
+        dlg.config(bg=C["PILL"])
         dlg.attributes("-topmost", True)
         dlg.resizable(False, False)
         pad = int(14 * s)
         tk.Label(dlg, text="It heard this. Fix any wrong words and it will remember them:",
-                 bg=PILL, fg=DIM, font=("Segoe UI Variable Text", 10)).pack(anchor="w", padx=pad, pady=(pad, 4))
+                 bg=C["PILL"], fg=C["DIM"], font=fonts.tk(10)).pack(anchor="w", padx=pad, pady=(pad, 4))
         e = tk.Entry(dlg, bg="#171b22", fg=FG, insertbackground=FG, relief="flat",
-                     font=("Segoe UI Variable Text", 11), width=48, highlightthickness=1,
-                     highlightbackground=EDGE, highlightcolor=BLUE)
+                     font=fonts.tk(11), width=48, highlightthickness=1,
+                     highlightbackground=C["EDGE"], highlightcolor=BLUE)
         e.pack(fill="x", padx=pad, ipady=int(5 * s))
         e.insert(0, heard)
         e.focus_set()
         e.select_range(0, "end")
-        row = tk.Frame(dlg, bg=PILL)
+        row = tk.Frame(dlg, bg=C["PILL"])
         row.pack(fill="x", padx=pad, pady=pad)
 
         def finish(run):
@@ -437,9 +535,9 @@ class Bar:
 
         def btn(label, cmd, primary=False):
             return tk.Button(row, text=label, command=cmd, relief="flat", bd=0, cursor="hand2",
-                             font=("Segoe UI Variable Text", 10),
-                             bg=BLUE if primary else EDGE, fg="white",
-                             activebackground=_mix(BLUE if primary else EDGE, "#ffffff", 0.15),
+                             font=fonts.tk(10),
+                             bg=BLUE if primary else C["EDGE"], fg="white",
+                             activebackground=_mix(BLUE if primary else C["EDGE"], "#ffffff", 0.15),
                              activeforeground="white", padx=int(12 * s), pady=int(4 * s))
 
         btn("Learn & run it", lambda: finish(True), primary=True).pack(side="right")
@@ -458,21 +556,27 @@ class Bar:
         if hwnd and hwnd not in (_hwnd(self.root), self.back_hwnd):
             self.prev_hwnd = hwnd
 
+    def _mouse_in(self, _e=None):
+        self._remember_foreground()
+        if self.panel and self.state == "idle":       # the cog appears at once
+            self._last_inside = time.time()
+            self._show_gear(True)
+
     def _give_focus_back(self):
         if self.prev_hwnd:
             user32.SetForegroundWindow(self.prev_hwnd)
 
     def _focus_in(self, _e):
-        if self.entry.cget("fg") == DIM:
+        if self.entry.cget("fg") == C["DIM"]:
             self.entry.delete(0, "end")
             self.entry.config(fg=FG)
 
     def _submit(self, _e):
         text = self.entry.get().strip()
-        if self.entry.cget("fg") == DIM or not text:
+        if self.entry.cget("fg") == C["DIM"] or not text:
             return
         self.entry.delete(0, "end")
-        self.entry.config(fg=DIM)
+        self.entry.config(fg=C["DIM"])
         self._give_focus_back()   # so Claude acts on your app, not on this bar
         self.on_submit(text)
 
@@ -488,7 +592,7 @@ class Bar:
     def _drag(self, e):
         self.x, self.y = e.x_root - self._dx, e.y_root - self._dy
         self.root.geometry(f"+{self.x}+{self.y}")
-        show_image(self.back_hwnd, self.pill, self.x - self.M, self.y - self.M)
+        self._show_pill()
 
     # ---- show / hide (tray menu, Ctrl+Alt+B) ---------------------------------------
     @property
@@ -508,7 +612,7 @@ class Bar:
     def show(self):
         self.back.deiconify()
         self.root.deiconify()
-        show_image(self.back_hwnd, self.pill, self.x - self.M, self.y - self.M)
+        self._show_pill()
         self.root.lift()
 
     # ---- settings panel ------------------------------------------------------------
@@ -564,8 +668,7 @@ class Bar:
             now = time.time()
             p = self.panel
             in_bar = self.visible and self.x <= px < self.x + self.W and self.y <= py < self.y + self.H
-            in_gap = p.open and self.x <= px < self.x + self.W and self.y + self.H <= py < p.rect[1]
-            inside = in_bar or in_gap or p.contains(px, py)
+            inside = in_bar or p.bridge(px, py) or p.contains(px, py)
             if inside:
                 self._last_inside = now
             if p.open:
@@ -588,7 +691,7 @@ class Bar:
             t = self.taskbar = tk.Toplevel(self.back)
             t.title("VoiceBar")
             try:
-                t.iconbitmap(str(HERE / "icon.ico"))
+                t.iconbitmap(str(theme.icon(self.look, "ico")))
             except tk.TclError:
                 pass
             t.geometry("1x1-32000-32000")

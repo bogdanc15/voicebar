@@ -23,5 +23,8 @@
   "speak_replies": false,
   "remember_minutes": 5,
   "auto_update": true,
-  "update_check_hours": 4
+  "update_check_hours": 4,
+  "look": "auto",
+  "sounds": true,
+  "head_start": true
 }

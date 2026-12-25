@@ -6,6 +6,8 @@ from pathlib import Path
 import pystray
 from PIL import Image
 
+import theme
+
 HERE = Path(__file__).resolve().parent
 STARTUP_LINK = Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs/Startup/VoiceBar.lnk"
 
@@ -17,7 +19,7 @@ def make_shortcut(path):
 
 
 class Tray:
-    def __init__(self, bar, on_correct, on_cancel, on_quit, on_update=None, on_settings=None):
+    def __init__(self, bar, on_correct, on_cancel, on_quit, on_update=None, on_settings=None, look="classic"):
         self.bar = bar
         ui = bar.call  # run on the bar's thread
 
@@ -29,7 +31,7 @@ class Tray:
 
         self.icon = pystray.Icon(
             "VoiceBar",
-            Image.open(HERE / "icon.png"),
+            Image.open(theme.icon(look)),
             "VoiceBar: Ctrl+Space to talk",
             menu=pystray.Menu(
                 pystray.MenuItem("Show / hide the bar", lambda: ui(bar.toggle), default=True),
@@ -51,6 +53,9 @@ class Tray:
     def _quit(self, on_quit):
         self.icon.stop()
         on_quit()
+
+    def set_look(self, look):
+        self.icon.icon = Image.open(theme.icon(look))
 
     def stop(self):
         self.icon.stop()
